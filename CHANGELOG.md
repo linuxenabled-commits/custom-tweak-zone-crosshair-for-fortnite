@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0
+
+- Crosshair page: "Drag to edit". Grab round handles to change size, gap, thickness and dot.
+- README: a note that this is a vibe-coded hobby project, with where to ask questions.
+
 ## 1.2.1
 
 - Tools > Contribute reticle shots is switched on (GitHub sign-in app added).

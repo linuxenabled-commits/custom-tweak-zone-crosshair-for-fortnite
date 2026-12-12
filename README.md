@@ -1,5 +1,9 @@
 # Reticle Overlay
 
+> **A note from the author:** this is just a vibe-coded project made for fun. I'll try to make
+> it better over time. If you have questions, open an issue on this repo (or use **Settings >
+> About > Report a bug** in the app) and I'll see it there.
+
 A crosshair overlay for **Fortnite with Tweak Zone**. Tweak Zone moves the game's
 reticle away from the middle of the screen. A normal custom crosshair stays in the
 middle, so it is wrong. This tool finds the game reticle on screen and draws your

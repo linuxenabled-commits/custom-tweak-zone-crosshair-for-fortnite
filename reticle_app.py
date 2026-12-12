@@ -479,6 +479,97 @@ def heading(parent, text, sub=None):
 # --------------------------------------------------------- preview scene ---
 
 
+class Editor(tk.Canvas):
+    """Big crosshair with round handles you drag: size, gap, thickness, dot."""
+    Z = 6.0
+
+    def __init__(self, parent, w, h, get_style, on_change):
+        super().__init__(parent, width=sc(w), height=sc(h), bg=T["card2"],
+                         highlightthickness=0, cursor="arrow")
+        self.W, self.H = sc(w), sc(h)
+        self.get_style, self.on_change = get_style, on_change
+        self.drag = None
+        self.handles = {}
+        self.bind("<ButtonPress-1>", self._down)
+        self.bind("<B1-Motion>", self._move)
+        self.bind("<ButtonRelease-1>", lambda e: setattr(self, "drag", None))
+        self.redraw()
+
+    def _pos(self, st):
+        """Handle positions (x, y) relative to the centre, in screen px."""
+        z, sh = self.Z * SCALE[0], st["shape"]
+        a = max(2, st["size"])
+        h = {}
+        if sh != "dot":
+            h["size"] = (a * z, 0)
+            h["thickness"] = (st["thickness"] * z / 2, -a * z * 0.55)
+        if sh in ("cross", "t", "x"):
+            h["gap"] = (min(st["gap"], a - 1) * z, 0)
+        if st["dot"] or sh == "dot":
+            h["dot_size"] = (0, -st["dot_size"] * z)
+        return h
+
+    def redraw(self):
+        self.delete("all")
+        st = self.get_style()
+        cx, cy = self.W / 2, self.H / 2
+        z = self.Z * SCALE[0]
+        for gx in range(0, 41):
+            col = T["line"] if gx % 5 == 0 else mix(T["card2"], T["line"], 0.4)
+            self.create_line(cx + gx * z, 0, cx + gx * z, self.H, fill=col)
+            self.create_line(cx - gx * z, 0, cx - gx * z, self.H, fill=col)
+        for gy in range(0, 21):
+            col = T["line"] if gy % 5 == 0 else mix(T["card2"], T["line"], 0.4)
+            self.create_line(0, cy + gy * z, self.W, cy + gy * z, fill=col)
+            self.create_line(0, cy - gy * z, self.W, cy - gy * z, fill=col)
+        colr = st["color"] if st["color_mode"] == "custom" else T["accent"]
+        th = max(1, int(round(st["thickness"] * z)))
+        for p in eng.style_prims(st, z):
+            if p[0] == "line":
+                self.create_line(cx + p[1], cy + p[2], cx + p[3], cy + p[4],
+                                 fill=colr, width=th, capstyle="projecting")
+            elif p[0] == "dot":
+                r = p[1]
+                self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=colr, outline="")
+            else:
+                r = p[1]
+                self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=colr, width=th)
+        self.handles = self._pos(st)
+        names = {"size": "size", "gap": "gap", "thickness": "thickness", "dot_size": "dot"}
+        for k, (hx, hy) in self.handles.items():
+            self.create_oval(cx + hx - sc(7), cy + hy - sc(7), cx + hx + sc(7), cy + hy + sc(7),
+                             fill=T["bg"], outline=T["text"], width=sc(2))
+            self.create_text(cx + hx + sc(12), cy + hy - sc(12), text=names[k],
+                             fill=T["muted"], font=F(11), anchor="w")
+
+    def _down(self, e):
+        cx, cy = self.W / 2, self.H / 2
+        best, bd = None, sc(16) ** 2
+        for k, (hx, hy) in self.handles.items():
+            d = (e.x - cx - hx) ** 2 + (e.y - cy - hy) ** 2
+            if d < bd:
+                best, bd = k, d
+        self.drag = best
+        self.config(cursor="hand2" if best else "arrow")
+
+    def _move(self, e):
+        if not self.drag:
+            return
+        z = self.Z * SCALE[0]
+        dx, dy = abs(e.x - self.W / 2) / z, abs(e.y - self.H / 2) / z
+        st = self.get_style()
+        if self.drag == "size":
+            v = max(2, min(40, int(round(dx))))
+        elif self.drag == "gap":
+            v = max(0, min(min(20, st["size"] - 1), int(round(dx))))
+        elif self.drag == "thickness":
+            v = max(1, min(8, int(round(2 * dy))))
+        else:
+            v = max(1, min(8, int(round(dy))))
+        if v != st[self.drag]:
+            self.on_change(**{self.drag: v})
+
+
 class Scene(tk.Canvas):
     """A small fake game view: a reticle that strays, and our crosshair on it."""
 
@@ -1565,6 +1656,12 @@ class App(tk.Tk):
                  bg=T["card"], fg=T["muted"], font=F(12)).pack(
             anchor="w", padx=sc(18), pady=(0, sc(14)))
 
+        ed = card(wrap, "Drag to edit", "Grab a round handle and drag it. Each square "
+                  "is one pixel of a 1080p screen.")
+        ed.pack(fill="x", pady=(sc(14), 0))
+        self.editor = Editor(ed, 700, 220, lambda: self.cfg.data["style"], self.style_set)
+        self.editor.pack(padx=sc(18), pady=(sc(8), sc(18)))
+
         cols = tk.Frame(wrap, bg=T["bg"])
         cols.pack(fill="x", pady=sc(14))
         cols.columnconfigure(0, weight=1, uniform="x")
@@ -1778,6 +1875,8 @@ class App(tk.Tk):
         if "crosshair" not in self.pages or not hasattr(self, "scene"):
             return
         st = self.cfg.data["style"]
+        if getattr(self, "editor", None) is not None and self.editor.winfo_exists():
+            self.editor.redraw()
         self.scene.set_style(st)
         for s in self.scenes:
             if s is not self.scene and s.winfo_exists():
