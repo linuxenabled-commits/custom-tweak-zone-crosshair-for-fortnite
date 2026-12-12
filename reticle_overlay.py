@@ -136,6 +136,8 @@ VK_F6, VK_F7, VK_F8, VK_F9, VK_F10 = 0x75, 0x76, 0x77, 0x78, 0x79
 KEY_VK = {f"F{i}": 0x6F + i for i in range(1, 13)}
 KEY_VK.update({"Insert": 0x2D, "Home": 0x24, "End": 0x23, "PageUp": 0x21,
                "PageDown": 0x22, "Pause": 0x13, "ScrollLock": 0x91})
+GLIDE_MODES = ("off", "smooth", "extra")
+JOY_AXES = ("dwXpos", "dwYpos", "dwZpos", "dwRpos", "dwUpos", "dwVpos")
 HOTKEY_ACTIONS = ("preset", "snap", "toggle", "recenter", "quit")
 HOTKEY_DEFAULT = {"preset": "F6", "snap": "F7", "toggle": "F8",
                   "recenter": "F9", "quit": "F10"}
@@ -199,7 +201,7 @@ DEFAULTS = {
     "tracking": {
         "smoothing": True, "smooth_strength": 50, "zone": DEFAULT_ZONE,
         "lead_ms": 0, "fps_cap": 0, "use_stick": True,
-        "fast_recheck": True, "idle_throttle": True,
+        "fast_recheck": True, "idle_throttle": True, "glide": "smooth",
     },
     "display": {"show_fps": False, "toasts": True, "debug_log": True},
     "game": {"only_when_focused": True, "autostart_with_game": False},
@@ -209,6 +211,7 @@ DEFAULTS = {
     "hotkeys": {"preset": "F6", "snap": "F7", "toggle": "F8",
                 "recenter": "F9", "quit": "F10"},
     "pad_toggle": "off",
+    "fire": {"joy_button": 7, "joy_axis": "", "axis_rest": 0, "axis_dir": 1},
     "kind_looks": {},
     "calibration": {},
     "memory": {"last_kind": ""},
@@ -264,6 +267,10 @@ def sanitize_style(st):
 
 
 def sanitize(d):
+    for key in ("tracking", "display", "game", "updates", "app", "hotkeys",
+                "fire", "memory"):
+        if not isinstance(d.get(key), dict):
+            d[key] = copy.deepcopy(DEFAULTS[key])
     d["style"] = sanitize_style(d.get("style"))
     t = d["tracking"]
     t["smoothing"] = bool(t["smoothing"])
@@ -271,6 +278,12 @@ def sanitize(d):
     t["zone"] = int(_num(t["zone"], 40, 200, DEFAULT_ZONE))
     t["lead_ms"] = _num(t["lead_ms"], 0, 40, 0)
     t["fps_cap"] = int(_num(t["fps_cap"], 0, 360, 0))
+    t["glide"] = t["glide"] if t["glide"] in GLIDE_MODES else "smooth"
+    fr = d["fire"]
+    fr["joy_button"] = int(_num(fr.get("joy_button", 7), -1, 31, 7))
+    fr["joy_axis"] = fr.get("joy_axis") if fr.get("joy_axis") in JOY_AXES else ""
+    fr["axis_rest"] = int(_num(fr.get("axis_rest", 0), 0, 65535, 0))
+    fr["axis_dir"] = 1 if fr.get("axis_dir", 1) >= 0 else -1
     for k in ("use_stick", "fast_recheck", "idle_throttle"):
         t[k] = bool(t[k])
     a = d["app"]
@@ -503,6 +516,95 @@ class Smoother:
         return self.x
 
 
+class Glide:
+    """Moves the drawn crosshair at display speed between detections.
+
+    The detector gives a new position about every 15-30 ms. Drawing only that
+    looks steppy while the stick moves. Glide follows the latest position with
+    a short critically damped filter and adds a little constant-velocity
+    lookahead (at most `ahead` seconds), so motion is continuous and the lag
+    stays small. At rest it holds still.
+    """
+    MODES = {"off": (0.0, 0.0), "smooth": (0.012, 0.016), "extra": (0.022, 0.032)}
+
+    def __init__(self, mode="smooth"):
+        self.set_mode(mode)
+        self.reset()
+
+    def set_mode(self, mode):
+        self.tau, self.ahead = self.MODES.get(mode, self.MODES["smooth"])
+
+    def reset(self):
+        self.x = self.y = None
+        self.tx = self.ty = None
+        self.vx = self.vy = 0.0
+        self.t_tgt = self.t_last = 0.0
+
+    def update(self, x, y, t, t_meas=None):
+        """Feed the newest detected position (call every tick). t_meas is the
+        time of that detection, so a repeated value still counts as fresh."""
+        if self.tau <= 0.0:
+            self.x, self.y = x, y
+            return x, y
+        if self.tx is None or abs(x - self.x) > 60 or abs(y - self.y) > 60:
+            self.x, self.y, self.tx, self.ty = x, y, x, y
+            self.vx = self.vy = 0.0
+            self.t_tgt = self.t_last = t
+            return x, y
+        fresh = (t_meas is not None and t_meas != getattr(self, "t_meas", None)) or (
+            t_meas is None and (abs(x - self.tx) > 0.05 or abs(y - self.ty) > 0.05))
+        if fresh:
+            tm = t if t_meas is None else t_meas
+            dt = tm - self.t_tgt
+            if 0.004 < dt < 0.25:
+                nvx, nvy = (x - self.tx) / dt, (y - self.ty) / dt
+                kx = 0.95 if abs(nvx) < abs(self.vx) else 0.6   # slow down fast
+                ky = 0.95 if abs(nvy) < abs(self.vy) else 0.6
+                self.vx += kx * (nvx - self.vx)
+                self.vy += ky * (nvy - self.vy)
+            self.tx, self.ty, self.t_tgt = x, y, tm
+            self.t_meas = t_meas
+        age = max(0.0, t - self.t_tgt)
+        if age > 0.08:                       # no fresh data: stop extrapolating
+            self.vx *= 0.8
+            self.vy *= 0.8
+        if abs(self.vx) < 12 and abs(self.vy) < 12:
+            self.vx = self.vy = 0.0          # shimmer is not motion
+        look = min(age, self.ahead)
+        gx, gy = self.tx + self.vx * look, self.ty + self.vy * look
+        dt = max(1e-4, min(0.05, t - self.t_last))
+        self.t_last = t
+        a = 1.0 - float(np.exp(-dt / self.tau))
+        self.x += (gx - self.x) * a
+        self.y += (gy - self.y) * a
+        return self.x, self.y
+
+
+def learn_fire(rest, held):
+    """Work out which pad input is the fire trigger.
+
+    rest / held: {"axes": {name: value}, "buttons": int}, the pad at rest and
+    while the user holds the trigger. Returns a dict for settings["fire"] or None.
+    """
+    best, bd = None, 0
+    for name in JOY_AXES:
+        a0, a1 = rest["axes"].get(name), held["axes"].get(name)
+        if a0 is None or a1 is None:
+            continue
+        d = abs(int(a1) - int(a0))
+        if d > bd:
+            best, bd = name, d
+    newbits = held["buttons"] & ~rest["buttons"]
+    if newbits and (bd < 20000):
+        bit = (newbits & -newbits).bit_length() - 1
+        return {"joy_button": bit, "joy_axis": "", "axis_rest": 0, "axis_dir": 1}
+    if best and bd >= 20000:
+        return {"joy_button": -1, "joy_axis": best,
+                "axis_rest": int(rest["axes"][best]),
+                "axis_dir": 1 if held["axes"][best] > rest["axes"][best] else -1}
+    return None
+
+
 # ---------------------------------------------------------------- stick ---
 
 
@@ -647,12 +749,44 @@ class Stick:
             self.axes = ("dwRpos", "dwUpos")
         # otherwise keep Z and R: the fit test throws a wrong pair away
 
-    def trigger(self):
-        """Right trigger pressed hard enough? (XInput pad only)"""
+    def raw(self):
+        """Everything the pad reports, for the button checker."""
+        out = {"kind": self.kind, "name": self.name or ("XInput pad %d" % (self.slot + 1)
+               if self.slot is not None else ""), "axes": {}, "buttons": 0,
+               "lt": 0, "rt": 0, "lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0}
+        if self.dll is not None and self.slot is not None:
+            st = XINPUT_STATE()
+            if self.dll.XInputGetState(self.slot, ctypes.byref(st)) == 0:
+                g = st.Gamepad
+                out.update(buttons=int(g.wButtons), lt=int(g.bLeftTrigger),
+                           rt=int(g.bRightTrigger), lx=g.sThumbLX / 32767.0,
+                           ly=g.sThumbLY / 32767.0, rx=g.sThumbRX / 32767.0,
+                           ry=g.sThumbRY / 32767.0)
+        elif self.joy is not None:
+            info = _joy_info(self.winmm, self.joy)
+            if info is not None:
+                out["axes"] = {n: int(getattr(info, n)) for n in JOY_AXES}
+                out["buttons"] = int(info.dwButtons)
+        return out
+
+    def trigger(self, fire=None):
+        """Is the fire trigger down? RT on an XInput (Xbox) pad; R2 on a
+        PlayStation pad (a joystick-driver pad), or whatever the user taught."""
+        fire = fire or {"joy_button": 7, "joy_axis": "", "axis_rest": 0, "axis_dir": 1}
         if self.dll is not None and self.slot is not None:
             st = XINPUT_STATE()
             if self.dll.XInputGetState(self.slot, ctypes.byref(st)) == 0:
                 return st.Gamepad.bRightTrigger > 120
+            return False
+        if self.joy is not None:
+            info = _joy_info(self.winmm, self.joy)
+            if info is None:
+                return False
+            if fire.get("joy_axis"):
+                v = int(getattr(info, fire["joy_axis"]))
+                return (v - fire["axis_rest"]) * fire["axis_dir"] > 20000
+            if fire.get("joy_button", 7) >= 0:
+                return bool(info.dwButtons & (1 << fire["joy_button"]))
         return False
 
     def buttons(self):
@@ -2013,8 +2147,9 @@ class Tracker(threading.Thread):
                     prev[vk] = now_down
 
                 if live["pulse"]:
-                    fire = key_down(0x01) or (self.stick is not None
-                                              and self.stick.trigger())
+                    fire = key_down(0x01) or (
+                        self.stick is not None
+                        and self.stick.trigger(cfg.data["fire"] if cfg else None))
                     if fire != self.state.get("fire"):
                         with self.lock:
                             self.state["fire"] = fire
@@ -2286,6 +2421,7 @@ class Tracker(threading.Thread):
                           else "resting" if lost > LONG_LOST_FRAMES else "lost")
                 with self.lock:
                     self.state["x"], self.state["y"] = sx + lx, sy + ly
+                    self.state["tdet"] = time.perf_counter()
                     self.state["ok"] = hit is not None
                     self.state["color"] = color
                     self.state["status"] = status
@@ -2544,6 +2680,7 @@ def run_overlay(cx, cy, follow, sz, detector=None, verbose=False,
     click_through(root)
     hidden = keep_out_of_capture(root)
 
+    glide = Glide(cfg.data["tracking"]["glide"])
     seen = {"serial": -1, "last_xy": None, "alpha": None, "fps_t": 0.0,
             "toast_until": 0.0, "queue": []}
 
@@ -2580,8 +2717,10 @@ def run_overlay(cx, cy, follow, sz, detector=None, verbose=False,
         st = base
         if not s["show"] or s["paused"]:
             drawer.hide()
+            glide.reset()
         else:
-            x, y = s["x"], s["y"]
+            glide.set_mode(cfg.data["tracking"]["glide"])
+            x, y = glide.update(s["x"], s["y"], now, s.get("tdet"))
             lxy = seen["last_xy"]
             col = (st["color"] if st["color_mode"] == "custom"
                    else s.get("color", COLOR))

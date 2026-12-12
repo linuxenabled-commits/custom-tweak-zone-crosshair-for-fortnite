@@ -296,6 +296,46 @@ def main():
            d2["hotkeys"] == ro.HOTKEY_DEFAULT and d2["kind_looks"] == {"white": "Ring"}
            and d2["pad_toggle"] == "off")
 
+    # glide: smoother motion between detections, small lag, no overshoot
+    import math                                            # noqa: E402
+    def simulate(mode):
+        g = ro.Glide(mode)
+        out, truth = [], []
+        det_dt, tick_dt, t, nxt = 1 / 30.0, 0.003, 0.0, 0.0
+        cur = (0.0, 0.0)
+        tdet = 0.0
+        while t < 2.0:
+            px = 300 * t if t < 1.0 else 300.0           # moves, then stops
+            py = 40 * math.sin(t * 3) if t < 1.0 else 40 * math.sin(3.0)
+            if t >= nxt:
+                cur = (px, py)
+                tdet = t
+                nxt += det_dt
+            out.append(g.update(cur[0], cur[1], t, tdet))
+            truth.append((px, py))
+            t += tick_dt
+        steps = [abs(out[i + 1][0] - out[i][0]) for i in range(len(out) - 1) if 0.3 < i * tick_dt < 0.9]
+        lag = float(np.mean([abs(o[0] - q[0]) for o, q in zip(out, truth)
+                             if 0.3 < (len(out) and 0) + 0.3]) if False else 0)
+        err = float(np.mean([abs(out[i][0] - truth[i][0]) for i in range(len(out)) if 0.3 < i * tick_dt < 0.9]))
+        over = max(o[0] for o in out) - 300.0
+        return float(np.std(steps)), err, over
+    s_off, e_off, _o = simulate("off")
+    s_sm, e_sm, o_sm = simulate("smooth")
+    report("glide makes motion smoother without lag or overshoot",
+           s_sm < 0.4 * s_off and e_sm <= e_off + 2.0 and o_sm < 6.0,
+           f"step jitter {s_off:.2f} -> {s_sm:.2f} px, error {e_off:.1f} -> {e_sm:.1f} px, overshoot {o_sm:.1f} px")
+    rest = {"axes": {n: 0 for n in ro.JOY_AXES}, "buttons": 0}
+    held_btn = {"axes": dict(rest["axes"]), "buttons": 0x80}
+    held_axis = {"axes": dict(rest["axes"], dwVpos=65000), "buttons": 0}
+    report("fire trigger learning (button and axis)",
+           ro.learn_fire(rest, held_btn)["joy_button"] == 7
+           and ro.learn_fire(rest, held_axis)["joy_axis"] == "dwVpos"
+           and ro.learn_fire(rest, rest) is None)
+    broken = ro.sanitize(ro._merge(ro.DEFAULTS, {"fire": None, "hotkeys": 5}))
+    report("broken settings sections fall back to defaults",
+           broken["fire"]["joy_button"] == 7 and broken["hotkeys"] == ro.HOTKEY_DEFAULT)
+
     fails = [r for r in RESULTS if not r[1]]
     print()
     print(f"{len(RESULTS) - len(fails)} of {len(RESULTS)} checks passed "
