@@ -905,6 +905,61 @@ def app_shortcut(folder):
                          ICON_ICO)
 
 
+def set_window_identity(hwnd, aumid, command, icon, name):
+    """Tell Windows how to relaunch this window, so a taskbar pin opens the app
+    (with our icon) instead of a bare pythonw.exe. Returns True when it worked."""
+    from ctypes import wintypes as wt
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort),
+                    ("d", ctypes.c_ubyte * 8)]
+
+    def guid(txt):
+        import uuid
+        u = uuid.UUID(txt)
+        g = GUID()
+        g.a, g.b, g.c = u.time_low, u.time_mid, u.time_hi_version
+        for i, byte in enumerate(u.bytes[8:]):
+            g.d[i] = byte
+        return g
+
+    class KEY(ctypes.Structure):
+        _fields_ = [("g", GUID), ("pid", wt.DWORD)]
+
+    class PV(ctypes.Structure):
+        _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort),
+                    ("r3", ctypes.c_ushort), ("p", ctypes.c_void_p), ("q", ctypes.c_void_p)]
+    try:
+        shell32 = ctypes.windll.shell32
+        ps = ctypes.c_void_p()
+        iid = guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")           # IPropertyStore
+        hr = shell32.SHGetPropertyStoreForWindow(wt.HWND(hwnd), ctypes.byref(iid), ctypes.byref(ps))
+        if hr != 0 or not ps.value:
+            return False
+        vtbl = ctypes.cast(ctypes.cast(ps, ctypes.POINTER(ctypes.c_void_p))[0],
+                           ctypes.POINTER(ctypes.c_void_p))
+        SetValue = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(KEY),
+                                      ctypes.POINTER(PV))(vtbl[6])
+        Commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtbl[7])
+        Release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+        g = "9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"
+        keep = []
+        ok = True
+        for pid, text in ((2, command), (3, icon), (4, name), (5, aumid)):
+            buf = ctypes.create_unicode_buffer(text)
+            keep.append(buf)
+            pv = PV()
+            pv.vt = 31                                              # VT_LPWSTR
+            pv.p = ctypes.cast(buf, ctypes.c_void_p).value
+            k = KEY(guid(g), pid)
+            ok = ok and SetValue(ps, ctypes.byref(k), ctypes.byref(pv)) == 0
+        ok = ok and Commit(ps) == 0
+        Release(ps)
+        return ok
+    except Exception:
+        return False
+
+
 def newer(latest, current):
     def parts(v):
         out = []
@@ -1447,7 +1502,18 @@ class App(tk.Tk):
         else:
             self.post_intro()
 
+    def set_identity(self):
+        try:
+            self.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id()) or self.winfo_id()
+            cmd = f'"{python_exe(windowless=True)}" "{os.path.join(APP_DIR, "ReticleApp.pyw")}"'
+            self.identity_ok = set_window_identity(hwnd, "ReticleOverlay.App", cmd,
+                                                   ICON_ICO + ",0", "Reticle Overlay")
+        except Exception:
+            self.identity_ok = False
+
     def post_intro(self):
+        self.set_identity()
         self.fade_in()
         self.bind_keys()
         ap = self.cfg.data["app"]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.4
+
+- Taskbar pin: the window now tells Windows its name, icon and how to relaunch it, so "Pin to taskbar" gives a Reticle Overlay icon that opens the app (before it pinned a plain Python icon).
+
 ## 1.5.3
 
 - Smoother mouse-wheel scrolling in all menus (it eases to the new place instead of jumping).
