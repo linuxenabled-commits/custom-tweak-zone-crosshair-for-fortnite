@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.9
+
+- Tweak Sensitivity (0.1 to 10) added next to Tweak Zone in "My in-game controller settings". The Tweak Zone helper keeps points with different Tweak Sensitivity apart.
+- Opt-in background updates (Settings > Updates > "Update when the app is closed"): a Windows scheduled task runs `updater.py` once a day at 12:00. It installs a new version only when neither the app nor the overlay is open, and logs to logs/updater.txt. Turning the switch off removes the task.
+
 ## 1.5.8
 
 - Update checks on a timer while the app is open (Settings > Updates: launch only, every hour, every 6 hours (default), every day).

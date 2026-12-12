@@ -157,7 +157,7 @@ MSS = getattr(mss, "MSS", mss.mss)  # new name in mss 10+, same object
 
 # ---------------------------------------------------------- app settings ---
 
-VERSION = "1.5.8"
+VERSION = "1.5.9"
 DEFAULT_REPO = "linuxenabled-commits/custom-tweak-zone-crosshair-for-fortnite"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
@@ -209,7 +209,8 @@ DEFAULTS = {
     },
     "display": {"show_fps": False, "toasts": True, "debug_log": True},
     "game": {"only_when_focused": True, "autostart_with_game": False},
-    "updates": {"remind": True, "repo": DEFAULT_REPO, "check_hours": 6, "auto_install": False},
+    "updates": {"remind": True, "repo": DEFAULT_REPO, "check_hours": 6, "auto_install": False,
+                "background": False},
     "app": {"start_with_windows": False, "theme": "dark", "accent": "#3DDC97",
             "last_seen": "", "wizard_done": False, "tray": False, "intro": True,
             "daily_look": False, "daily_date": "", "geometry": "", "compact": False,
@@ -220,7 +221,7 @@ DEFAULTS = {
     "fire": {"joy_button": 7, "joy_axis": "", "axis_rest": 0, "axis_dir": 1},
     "fire_profiles": {},
     "tweak_history": [], "friends": {}, "stats": {},
-    "game_pad": {"hip_x": 50, "hip_y": 50, "ads_x": 50, "ads_y": 50, "tweak": 10.0,
+    "game_pad": {"hip_x": 50, "hip_y": 50, "ads_x": 50, "ads_y": 50, "tweak": 10.0, "tweak_sens": 1.0,
                  "deadzone": 5, "curve": "linear", "use_in_fit": False},
     "kind_looks": {},
     "calibration": {},
@@ -336,6 +337,7 @@ def sanitize(d):
     d["game_pad"] = {
         **{k: int(_num(gp.get(k, base[k]), 1, 100, base[k])) for k in ("hip_x", "hip_y", "ads_x", "ads_y")},
         "tweak": float(_num(gp.get("tweak", base["tweak"]), 0, 100, base["tweak"])),
+        "tweak_sens": float(_num(gp.get("tweak_sens", base["tweak_sens"]), 0.1, 10, base["tweak_sens"])),
         "deadzone": int(_num(gp.get("deadzone", base["deadzone"]), 0, 50, base["deadzone"])),
         "curve": gp.get("curve") if gp.get("curve") in ("linear", "exponential") else "linear",
         "use_in_fit": bool(gp.get("use_in_fit", False))}
@@ -373,6 +375,7 @@ def sanitize(d):
     u["repo"] = str(u.get("repo") or DEFAULT_REPO).strip()[:100]
     u["check_hours"] = u.get("check_hours") if u.get("check_hours") in (0, 1, 6, 24) else 6
     u["auto_install"] = bool(u.get("auto_install", False))
+    u["background"] = bool(u.get("background", False))
     if not isinstance(d.get("user_presets"), dict):
         d["user_presets"] = {}
     d["user_presets"] = {str(k)[:24]: sanitize_style(v)

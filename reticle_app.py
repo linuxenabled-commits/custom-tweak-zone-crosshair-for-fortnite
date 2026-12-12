@@ -3357,6 +3357,12 @@ class App(tk.Tk):
             "overlay is not running, then asks if you want to restart. You can always go back to "
             "the previous version below.",
             lambda p: Toggle(p, u["auto_install"], lambda v: self.cset(("updates", "auto_install"), bool(v))))
+        self.bg_row = row(c, "Update when the app is closed", "Creates a Windows scheduled task "
+            "that runs updater.py once a day at 12:00 (a few seconds, talks only to "
+            "api.github.com). It installs a new version only if neither the app nor the "
+            "overlay is open. Turn the switch off to remove the task.",
+            lambda p: Toggle(p, u["background"] and self.bg_task_exists(),
+                             lambda v: self.after(50, lambda: self.set_background(bool(v)))))
         self.remind_toggle = row(c, "Remind me about updates on launch", None,
             lambda p: Toggle(p, u["remind"],
                              lambda v: self.cset(("updates", "remind"), v)))
@@ -3754,7 +3760,7 @@ class App(tk.Tk):
     def gp_sig(self):
         g = self.cfg.data["game_pad"]
         return (f"hip {g['hip_x']}/{g['hip_y']} ads {g['ads_x']}/{g['ads_y']} "
-                f"{g['curve'][:3]} dz{g['deadzone']}")
+                f"{g['curve'][:3]} dz{g['deadzone']} ts{g['tweak_sens']:g}")
 
     def build_gamepad_card(self, wrap):
         g = self.cfg.data["game_pad"]
@@ -3783,6 +3789,7 @@ class App(tk.Tk):
         line("Hipfire sensitivity %", [("Horizontal", "hip_x"), ("Vertical", "hip_y")])
         line("Aim (ADS) sensitivity %", [("Horizontal", "ads_x"), ("Vertical", "ads_y")])
         line("Tweak Zone %", [("", "tweak")])
+        line("Tweak Sensitivity (0.1 to 10)", [("", "tweak_sens")])
         line("Dead zone % (in game)", [("", "deadzone")])
         r = tk.Frame(c, bg=T["card"])
         r.pack(fill="x", padx=sc(18), pady=(sc(10), 0))
@@ -3819,6 +3826,10 @@ class App(tk.Tk):
             if not 0 <= tz <= 100:
                 raise ValueError("Tweak Zone must be 0 to 100")
             g["tweak"] = tz
+            ts = float(self.gp_vars["tweak_sens"].get().replace(",", "."))
+            if not 0.1 <= ts <= 10:
+                raise ValueError("Tweak Sensitivity must be 0.1 to 10")
+            g["tweak_sens"] = round(ts, 2)
             dz = int(float(self.gp_vars["deadzone"].get().replace(",", ".")))
             if not 0 <= dz <= 50:
                 raise ValueError("Dead zone must be 0 to 50")
@@ -4155,6 +4166,41 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
         if not auto:
             self.snack("Checking for updates...")
+
+    TASK = "ReticleOverlayUpdater"
+
+    def bg_task_exists(self):
+        try:
+            r = subprocess.run(["schtasks", "/Query", "/TN", self.TASK], capture_output=True,
+                               creationflags=NO_WINDOW, timeout=15)
+            return r.returncode == 0
+        except Exception:
+            return False
+
+    def set_background(self, on):
+        """Create or remove the daily Windows scheduled task that runs updater.py."""
+        try:
+            if on:
+                cmd = (f'"{python_exe(windowless=True)}" "{os.path.join(APP_DIR, "updater.py")}"')
+                r = subprocess.run(["schtasks", "/Create", "/TN", self.TASK, "/SC", "DAILY",
+                                    "/ST", "12:00", "/TR", cmd, "/F"], capture_output=True,
+                                   text=True, creationflags=NO_WINDOW, timeout=20)
+            else:
+                r = subprocess.run(["schtasks", "/Delete", "/TN", self.TASK, "/F"],
+                                   capture_output=True, text=True, creationflags=NO_WINDOW, timeout=20)
+            ok = r.returncode == 0 or (not on and not self.bg_task_exists())
+        except Exception as exc:
+            ok, r = False, None
+            self.snack(f"Could not change the scheduled task: {exc}", 5000)
+        if ok:
+            self.cset(("updates", "background"), bool(on))
+            self.snack("Background updates on: checks once a day at 12:00" if on
+                       else "Background updates off", 4000)
+        else:
+            if r is not None:
+                self.snack("Windows refused: " + (r.stderr or r.stdout or "").strip()[:120], 6000)
+            self.cfg.data["updates"]["background"] = self.bg_task_exists()
+        return ok
 
     def update_timer(self):
         """While the app is open: look for updates every few hours."""
