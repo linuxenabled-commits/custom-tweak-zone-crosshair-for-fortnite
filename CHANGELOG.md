@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1
+
+- New `Install.bat`: one double-click installs everything and makes the desktop shortcut.
+- Simpler install instructions in the README and wiki.
+
 ## 1.5.0
 
 Crosshair

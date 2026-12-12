@@ -19,12 +19,14 @@ It never plays the game, never touches game files, and sends nothing off your PC
 > Windowed or borderless mode only. Keep the game reticle **ON**. Screen overlays are
 > third-party software: do not use this in ranked or tournaments.
 
-## Quick start
+## Install (3 clicks)
 
-1. Install Python 3.12 and the libraries: `pip install -r requirements.txt`
-2. Double-click **`ReticleApp.pyw`**.
-3. Press **Start overlay**. Open Fortnite in windowed or borderless mode.
-4. Use the **Crosshair** page to pick a look. Changes show in the game at once.
+1. Click the green **Code** button on this page, then **Download ZIP**, and unzip it anywhere.
+2. Double-click **`Install.bat`**. It sets everything up (and offers to install Python if you
+   don't have it), then puts a **Reticle Overlay** icon on your desktop.
+3. Open the icon, press **Start overlay**, and play Fortnite in windowed or borderless mode.
+
+Then use the **Crosshair** page to pick a look. Changes show in the game at once.
 
 ![Home](docs/screens/app_home.png)
 ![Crosshair](docs/screens/app_crosshair.png)

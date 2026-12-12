@@ -1,11 +1,10 @@
 # Install
 
-1. Install Python 3.12 for Windows (tick "Add python.exe to PATH").
-2. Download the latest release zip from the Releases page and unzip it anywhere.
-3. Easiest: double-click `Install.bat`. It finds Python (or offers to install it), installs the packages, makes the desktop shortcut and starts the app.
-   Manual way: double-click `ReticleApp.pyw`. The first time it installs what it needs (numpy, mss).
-4. In Settings press "Create" next to Desktop shortcut.
+1. On the repo page click **Code > Download ZIP** and unzip it anywhere.
+2. Double-click **`Install.bat`**. It finds Python 3.12 (or offers to install it), installs what the app needs, makes a desktop shortcut and offers to open the app.
+3. Press **Start overlay** in the app and play Fortnite in **windowed or borderless** mode.
 
-In the game: keep the game reticle **on**, use windowed or borderless mode. Not for ranked or tournaments.
+Keep the game reticle **on**. Not for ranked or tournaments.
 
+If Install.bat says Python was just installed, close the window and run it once more.
 Updates: the app checks GitHub when it opens and asks before changing anything.
