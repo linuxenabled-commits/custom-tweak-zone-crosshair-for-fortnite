@@ -30,6 +30,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import messagebox
 
+import contribute
 import reticle_overlay as eng
 
 APP_DIR = eng.APP_DIR
@@ -1895,6 +1896,10 @@ class App(tk.Tk):
             "Look at the debug pictures, click where the reticle really is, and "
             "add them to the test set. Next self-check proves the app still gets them.",
             lambda p: Button(p, "Review", self.review_misses, kind="ghost", h=34))
+        row(c, "Contribute reticle shots",
+            "Send pictures of your reticle with your Tweak Zone settings, signed "
+            "in with GitHub, so more reticles work for everyone.",
+            lambda p: Button(p, "Open", self.contribute_dialog, kind="ghost", h=34))
         row(c, "Debug pictures", "Pictures saved with F7 and when the reticle is lost.",
             lambda p: Button(p, "Open folder", lambda: self.open_dir("snaps"),
                              kind="ghost", h=34))
@@ -1979,6 +1984,205 @@ class App(tk.Tk):
                kind="ghost", h=36).pack(side="left")
         Button(bar, "Close", d.destroy, kind="ghost", h=36).pack(side="right")
         show()
+        self._show_dialog(d)
+
+    def contribute_dialog(self):
+        d = self._dialog("Contribute reticle shots", 620)
+        body = tk.Frame(d, bg=T["card"])
+        body.pack(fill="both", expand=True, padx=sc(26), pady=sc(20))
+        cid = contribute.client_id(self.cfg.data.get("contribute", {}).get("client_id", "")
+                                   if isinstance(self.cfg.data.get("contribute"), dict) else "")
+        repo = self.cfg.data["updates"]["repo"].strip() or eng.DEFAULT_REPO
+        state = {"token": None, "login": None}
+        state["token"], state["login"] = contribute.load_token()
+
+        def clear():
+            for w in body.winfo_children():
+                w.destroy()
+
+        def para(txt, title=None, col=None):
+            if title:
+                tk.Label(body, text=title, bg=T["card"], fg=T["text"],
+                         font=F(19, True)).pack(anchor="w", pady=(0, sc(8)))
+            tk.Label(body, text=txt, bg=T["card"], fg=col or T["muted"], font=F(13),
+                     justify="left", wraplength=sc(560)).pack(anchor="w", pady=(0, sc(8)))
+
+        def stage_intro():
+            clear()
+            para("You can send a few pictures of your game reticle, with your "
+                 "Tweak Zone and sensitivity, to help the detector learn more "
+                 "reticles.\n\nWhat is sent, and posted publicly on GitHub under "
+                 "your account:\n  - your GitHub name (from the sign-in)\n  - Tweak Zone % and "
+                 "sensitivity you type\n  - the reticle / weapon name\n  - the "
+                 "pictures you pick (small crops of the reticle area)\n\nNothing else "
+                 "is sent. The owner reviews every send and may ignore spam. "
+                 "Max 5 sends a day.", "Contribute reticle shots")
+            if not cid:
+                para("Not switched on yet: the project owner has not added the "
+                     "GitHub sign-in app. (Owner: see docs/OWNER_SETUP.md.)", None, T["warn"])
+                Button(body, "Close", d.destroy, kind="ghost", h=38).pack(anchor="e")
+                return
+            bar = tk.Frame(body, bg=T["card"])
+            bar.pack(fill="x", pady=(sc(10), 0))
+            if state["token"]:
+                para(f"Signed in as {state['login']}.", None, T["accent"])
+                Button(bar, "Continue", stage_form, h=38).pack(side="left")
+                Button(bar, "Sign out", lambda: (contribute.forget_token(),
+                       state.update(token=None, login=None), stage_intro()),
+                       kind="ghost", h=38).pack(side="left", padx=sc(8))
+            else:
+                Button(bar, "I agree. Sign in with GitHub", sign_in, h=38).pack(side="left")
+            Button(bar, "Cancel", d.destroy, kind="ghost", h=38).pack(side="right")
+
+        def sign_in():
+            clear()
+            para("Contacting GitHub...", "Sign in")
+            st = {"stop": False}
+            d.protocol("WM_DELETE_WINDOW", lambda: (st.update(stop=True), d.destroy()))
+
+            def work():
+                try:
+                    flow = contribute.start_device_flow(cid)
+                except Exception as exc:
+                    self.after(0, lambda: fail(contribute.explain_error(exc)))
+                    return
+                self.after(0, lambda: show_code(flow))
+                t_end = time.time() + int(flow.get("expires_in", 600))
+                wait = int(flow.get("interval", 5))
+                while not st["stop"] and time.time() < t_end:
+                    time.sleep(wait)
+                    try:
+                        tok, err = contribute.poll_device_flow(cid, flow["device_code"])
+                    except Exception as exc:
+                        self.after(0, lambda: fail(contribute.explain_error(exc)))
+                        return
+                    if tok:
+                        try:
+                            login = contribute.whoami(tok)
+                            contribute.save_token(tok, login)
+                        except Exception as exc:
+                            self.after(0, lambda: fail(contribute.explain_error(exc)))
+                            return
+                        state["token"], state["login"] = tok, login
+                        self.after(0, stage_form)
+                        return
+                    if err == "slow_down":
+                        wait += 5
+                    elif err != "authorization_pending":
+                        self.after(0, lambda: fail("Sign-in was cancelled or expired."))
+                        return
+            threading.Thread(target=work, daemon=True).start()
+
+        def show_code(flow):
+            if not d.winfo_exists():
+                return
+            clear()
+            para("Open the page below, type this code, and press Authorize.",
+                 "Sign in with GitHub")
+            tk.Label(body, text=flow["user_code"], bg=T["card2"], fg=T["accent"],
+                     font=("Consolas", -sc(30), "bold"), padx=sc(20), pady=sc(10)
+                     ).pack(anchor="w", pady=sc(6))
+            Button(body, "Open " + flow["verification_uri"].replace("https://", ""),
+                   lambda: webbrowser.open(flow["verification_uri"]), h=38
+                   ).pack(anchor="w", pady=sc(6))
+            para("Waiting for you to finish in the browser...")
+
+        def fail(msg):
+            if not d.winfo_exists():
+                return
+            clear()
+            para(msg, "Could not finish", T["bad"])
+            Button(body, "Back", stage_intro, kind="ghost", h=38).pack(anchor="w")
+
+        def stage_form():
+            if not d.winfo_exists():
+                return
+            clear()
+            para(f"Signed in as {state['login']}.", "Your details", T["accent"])
+            lab_dir = os.path.join(APP_DIR, "labeled_frames")
+            try:
+                with open(os.path.join(lab_dir, "labels.json"), encoding="utf-8") as f:
+                    labels = json.load(f)
+            except Exception:
+                labels = {}
+            pics = [(n, pt) for n, pt in labels.items()
+                    if pt is not None and os.path.exists(os.path.join(lab_dir, n))]
+            if not pics:
+                para("You have no labelled pictures yet. Go to Tools > Review "
+                     "misses, click the reticle in a few debug pictures, then come back.")
+                Button(body, "Close", d.destroy, kind="ghost", h=38).pack(anchor="w")
+                return
+            vars_ = {}
+
+            def entry(label, width=14):
+                r = tk.Frame(body, bg=T["card"])
+                r.pack(fill="x", pady=sc(3))
+                tk.Label(r, text=label, bg=T["card"], fg=T["muted"], font=F(12),
+                         width=26, anchor="w").pack(side="left")
+                e = tk.Entry(r, width=width, bg=T["card2"], fg=T["text"],
+                             insertbackground=T["text"], relief="flat", font=F(13),
+                             highlightthickness=1, highlightbackground=T["line"],
+                             highlightcolor=T["accent"])
+                e.pack(side="left", ipady=sc(3))
+                return e
+            e_zone = entry("Tweak Zone (0 to 100 %)")
+            e_sens = entry("Sensitivity (0.1 to 10)")
+            e_name = entry("Reticle / weapon name", 26)
+            tk.Label(body, text="Pictures (pick up to 3)", bg=T["card"], fg=T["muted"],
+                     font=F(12)).pack(anchor="w", pady=(sc(10), sc(2)))
+            box = tk.Frame(body, bg=T["card"])
+            box.pack(fill="x")
+            for n, pt in pics[:12]:
+                v = tk.BooleanVar(value=False)
+                vars_[n] = v
+                tk.Checkbutton(box, text=n, variable=v, bg=T["card"], fg=T["text"],
+                               selectcolor=T["card2"], activebackground=T["card"],
+                               activeforeground=T["text"], font=F(12)
+                               ).pack(anchor="w")
+            msg = tk.Label(body, text="", bg=T["card"], fg=T["bad"], font=F(12))
+            msg.pack(anchor="w", pady=(sc(6), 0))
+
+            def send():
+                chosen = [(os.path.join(lab_dir, n), labels[n]) for n, v in vars_.items() if v.get()]
+                err = contribute.validate_inputs(e_zone.get(), e_sens.get(),
+                                                 e_name.get(), chosen)
+                if err:
+                    msg.config(text=err)
+                    return
+                title, text, comments = contribute.build_submission(
+                    e_zone.get(), e_sens.get(), e_name.get(), chosen, VERSION)
+                send_btn.set_enabled(False)
+                msg.config(text="Sending...", fg=T["accent"])
+
+                def work():
+                    try:
+                        contribute.submit(repo, state["token"], title, text, comments)
+                        self.after(0, thanks)
+                    except Exception as exc:
+                        m = (str(exc) if isinstance(exc, RuntimeError)
+                             else contribute.explain_error(exc))
+                        if "expired" in m:
+                            contribute.forget_token()
+                            state.update(token=None, login=None)
+                        self.after(0, lambda: (msg.config(text=m, fg=T["bad"]),
+                                               send_btn.set_enabled(True)))
+                threading.Thread(target=work, daemon=True).start()
+            bar = tk.Frame(body, bg=T["card"])
+            bar.pack(fill="x", pady=(sc(10), 0))
+            send_btn = Button(bar, "Send", send, h=38)
+            send_btn.pack(side="left")
+            Button(bar, "Cancel", d.destroy, kind="ghost", h=38).pack(side="left", padx=sc(8))
+            d.update_idletasks()
+
+        def thanks():
+            if not d.winfo_exists():
+                return
+            clear()
+            para("Thank you for sending them! The owner will check them and, "
+                 "if they look good, they ship in a later update.", "Thank you")
+            Button(body, "Close", d.destroy, h=38).pack(anchor="w")
+
+        stage_intro()
         self._show_dialog(d)
 
     def record_problem(self):

@@ -251,6 +251,51 @@ def main():
     report("update refuses a foreign download address",
            not app.install_update("https://evil.example/x.zip", tempfile.mkdtemp())[0])
 
+    # contribution flow (no network: everything is mocked)
+    import contribute, base64 as _b64                      # noqa: E402,E401
+    sys.path.insert(0, "tools")
+    import import_contributions as ic                      # noqa: E402
+    png = glob.glob("snaps_match2/*_small.png")[0]
+    title, text, comments = contribute.build_submission(30, 5.5, "Holo", [(png, [142, 141])], "x")
+    meta, imgs = ic.decode_issue(text, comments)
+    report("contribution round trip",
+           imgs[os.path.basename(png)] == open(png, "rb").read()
+           and meta["tweak_zone_percent"] == 30 and meta["images"][0]["point"] == [142, 141]
+           and all(len(c) < 65000 for c in comments))
+    ok_form = contribute.validate_inputs(30, 5.5, "x", [(png, None)]) is None
+    bad = [contribute.validate_inputs(*a) for a in
+           ((101, 5, "x", [(png, 1)]), (30, 0.05, "x", [(png, 1)]), (30, 5, " ", [(png, 1)]),
+            (30, 5, "x", []), ("a", 5, "x", [(png, 1)]))]
+    report("contribution form checks", ok_form and all(bad))
+    report("token is stored encrypted",
+           contribute.unprotect(contribute.protect(b"abc")) == b"abc"
+           and b"abc" not in contribute.protect(b"abc"))
+    seen_calls = []
+    def fake_req(url, data=None, token=None, method=None, form=False, timeout=15):
+        seen_calls.append(url)
+        return {"number": 7, "html_url": "u"}
+    real_req, real_log = contribute._req, contribute.LOG_PATH
+    contribute._req = fake_req
+    contribute.LOG_PATH = os.path.join(tempfile.mkdtemp(), "sent.json")
+    try:
+        url = contribute.submit("o/n", "tok", title, text, comments)
+        many = 0
+        for _ in range(contribute.DAILY_LIMIT + 1):
+            try:
+                contribute.submit("o/n", "tok", title, text, comments)
+            except RuntimeError:
+                many = 1
+    finally:
+        contribute._req, contribute.LOG_PATH = real_req, real_log
+    report("contribution posts issue + comments and limits per day",
+           url == "u" and seen_calls[0].endswith("/issues") and len(seen_calls) > 1 and many == 1)
+    d2 = ro.sanitize(ro._merge(ro.DEFAULTS, {"hotkeys": {"preset": "F2", "snap": "F2"},
+                                             "kind_looks": {"white": "Ring", "bogus": "x"},
+                                             "pad_toggle": "nope"}))
+    report("hotkeys / kind looks / pad combo are sanitised",
+           d2["hotkeys"] == ro.HOTKEY_DEFAULT and d2["kind_looks"] == {"white": "Ring"}
+           and d2["pad_toggle"] == "off")
+
     fails = [r for r in RESULTS if not r[1]]
     print()
     print(f"{len(RESULTS) - len(fails)} of {len(RESULTS)} checks passed "

@@ -1,0 +1,25 @@
+name: contributions
+on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  triage:
+    if: startsWith(github.event.issue.title, 'Contribution:')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Block listed accounts quietly, label the rest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+          NUM: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -f .github/blocked_users.txt ] && grep -qix "$AUTHOR" .github/blocked_users.txt; then
+            gh issue edit "$NUM" --repo "$REPO" --add-label blocked || true
+            gh issue close "$NUM" --repo "$REPO" --reason "not planned"
+          else
+            gh issue edit "$NUM" --repo "$REPO" --add-label needs-review || true
+          fi
