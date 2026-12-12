@@ -167,7 +167,7 @@ SHAPES = ["cross", "t", "x", "dot", "circle", "diamond", "square",
 
 STYLE_DEFAULT = {
     "shape": "cross", "size": 9, "thickness": 2, "gap": 4, "dot": True,
-    "dot_size": 2, "outline": False, "outline_auto": False,
+    "dot_size": 2, "outline": False, "outline_auto": False, "pulse": False,
     "color_mode": "status",
     "color": "#00FF66", "opacity": 100,
 }
@@ -251,6 +251,7 @@ def sanitize_style(st):
     s["dot_size"] = int(_num(s["dot_size"], 1, 10, 2))
     s["opacity"] = int(_num(s["opacity"], 20, 100, 100))
     s["outline_auto"] = bool(s.get("outline_auto", False))
+    s["pulse"] = bool(s.get("pulse", False))
     s["dot"] = bool(s["dot"])
     s["outline"] = bool(s["outline"])
     s["color_mode"] = "custom" if s["color_mode"] == "custom" else "status"
@@ -644,6 +645,14 @@ class Stick:
         elif still(info.dwRpos) and still(info.dwUpos):
             self.axes = ("dwRpos", "dwUpos")
         # otherwise keep Z and R: the fit test throws a wrong pair away
+
+    def trigger(self):
+        """Right trigger pressed hard enough? (XInput pad only)"""
+        if self.dll is not None and self.slot is not None:
+            st = XINPUT_STATE()
+            if self.dll.XInputGetState(self.slot, ctypes.byref(st)) == 0:
+                return st.Gamepad.bRightTrigger > 120
+        return False
 
     def buttons(self):
         """XInput button bits (0 if there is no XInput pad)."""
@@ -1802,7 +1811,7 @@ class Tracker(threading.Thread):
         self.state = {"x": cx, "y": cy, "show": True, "fps": 0.0, "ok": False,
                       "color": COLOR_OFF, "paused": False, "status": "starting",
                       "kind": "", "det_ms": 0.0, "pct": 0.0, "proven": False,
-                      "bright": False}
+                      "bright": False, "fire": False}
         self.toasts = []
         self.calib_seconds = calib_seconds
         self.status_path = status_path
@@ -1854,7 +1863,8 @@ class Tracker(threading.Thread):
     def _write_status(self, extra):
         if not self.status_path:
             return
-        data = {"pid": os.getpid(), "time": time.time(), "version": VERSION}
+        data = {"pid": os.getpid(), "time": time.time(), "version": VERSION,
+                "cx": self.cx, "cy": self.cy, "scale": self.sz.s}
         data.update(self.snapshot())
         data.update(extra)
         tmp = self.status_path + ".tmp"
@@ -1913,7 +1923,7 @@ class Tracker(threading.Thread):
                 "focus": True, "keys": {VK_F6: "preset", VK_F7: "snap",
                                         VK_F8: "toggle", VK_F9: "recenter",
                                         VK_F10: "quit"},
-                "pad": 0, "auto_out": False}
+                "pad": 0, "auto_out": False, "pulse": False}
         t_cfg = t_cmd = t_game = t_run = t_status = t_pad = 0.0
         running, focused, paused = False, True, False
         pct = 0.0
@@ -1946,6 +1956,7 @@ class Tracker(threading.Thread):
             live["keys"] = {KEY_VK[hk[a]]: a for a in HOTKEY_ACTIONS}
             live["pad"] = PAD_COMBOS.get(cfg.data["pad_toggle"], 0)
             live["auto_out"] = bool(cfg.style().get("outline_auto"))
+            live["pulse"] = bool(cfg.style().get("pulse"))
             self.smooth_on = self.smooth_arg and bool(t["smoothing"])
             fc = 8.0 * (0.0625 ** (t["smooth_strength"] / 100.0))
             for sm in self.smooth:
@@ -1999,6 +2010,16 @@ class Tracker(threading.Thread):
                         elif action == "quit":
                             self.quit = True
                     prev[vk] = now_down
+
+                if live["pulse"]:
+                    fire = key_down(0x01) or (self.stick is not None
+                                              and self.stick.trigger())
+                    if fire != self.state.get("fire"):
+                        with self.lock:
+                            self.state["fire"] = fire
+                elif self.state.get("fire"):
+                    with self.lock:
+                        self.state["fire"] = False
 
                 if live["pad"] and self.stick is not None and t_loop - t_pad > 0.05:
                     t_pad = t_loop
@@ -2250,7 +2271,8 @@ class Tracker(threading.Thread):
                             else:
                                 if cfg is not None:
                                     cfg.data["calibration"] = dict(
-                                        res, date=time.strftime("%Y-%m-%d %H:%M"))
+                                        res, date=time.strftime("%Y-%m-%d %H:%M"),
+                                        screen_h=int(round(self.sz.s * 1080)))
                                     cfg.save()
                                 self.toast(f"Calibrated: {res['gain_x']:.0f} / "
                                            f"{res['gain_y']:.0f} px per push")
@@ -2533,12 +2555,18 @@ def run_overlay(cx, cy, follow, sz, detector=None, verbose=False,
         base = cfg.style()
         auto_on = bool(base.get("outline_auto") and not base["outline"]
                        and s.get("bright"))
-        if seen["serial"] != cfg.serial or seen.get("auto") != auto_on:
+        pulse_on = bool(base.get("pulse") and s.get("fire"))
+        if (seen["serial"] != cfg.serial or seen.get("auto") != auto_on
+                or seen.get("pulse") != pulse_on):
             seen["serial"] = cfg.serial
             seen["auto"] = auto_on
+            seen["pulse"] = pulse_on
             eff = dict(base)
             if auto_on:
                 eff["outline"] = True
+            if pulse_on:
+                eff["size"] = int(eff["size"] * 1.35) + 1
+                eff["gap"] = eff["gap"] + 2
             drawer.rebuild(eff)
             seen["last_xy"] = None
             alpha = base["opacity"] / 100.0
@@ -3136,6 +3164,9 @@ def main():
         except OSError:
             pass
     calib = cfg.data["calibration"] if use_stick else None
+    if calib and calib.get("screen_h") and calib["screen_h"] != int(round(sz.s * 1080)):
+        print("saved stick calibration is for another screen size: ignored")
+        calib = None
     detector = (Detector(sz, learn=args.learn and not args.no_learn,
                          calib=calib if args.calibrate_stick is None else None)
                 if args.detector == "v3" else None)

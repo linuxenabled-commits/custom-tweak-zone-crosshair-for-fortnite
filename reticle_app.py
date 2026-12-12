@@ -25,6 +25,7 @@ import time
 import urllib.request
 import webbrowser
 import zipfile
+import numpy as np
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import messagebox
@@ -1241,6 +1242,8 @@ class App(tk.Tk):
                 self.start_engine()
             self.game_watch()
             self.update_home()
+            self.collect_session()
+            self.draw_session()
         except tk.TclError:
             return
         self.after(350, self.poll)
@@ -1359,6 +1362,23 @@ class App(tk.Tk):
                 side="left", padx=sc(10))
         tk.Frame(right, bg=T["card"], height=sc(10)).pack()
 
+        ses = card(wrap, "This session", "Fills while the overlay runs. "
+                   "Left: tracking quality over the last 2 minutes. "
+                   "Right: where the game reticle sat around your screen middle.")
+        ses.pack(fill="x", pady=(sc(14), 0))
+        sr = tk.Frame(ses, bg=T["card"])
+        sr.pack(fill="x", padx=sc(18), pady=(sc(8), sc(16)))
+        self.spark = tk.Canvas(sr, width=sc(430), height=sc(150), bg=T["card2"],
+                               highlightthickness=0)
+        self.spark.pack(side="left")
+        self.heat = tk.Canvas(sr, width=sc(150), height=sc(150), bg=T["card2"],
+                              highlightthickness=0)
+        self.heat.pack(side="left", padx=sc(14))
+        Button(sr, "Clear", self.clear_session, kind="ghost", h=32, size=12).pack(
+            side="left", anchor="n")
+        self.hist = getattr(self, "hist", [])
+        self.heatgrid = getattr(self, "heatgrid", np.zeros((40, 40)))
+
         info = card(wrap, "Game")
         info.pack(fill="x", pady=(sc(14), 0))
         self.h_game = tk.Label(info, text="", bg=T["card"], fg=T["muted"],
@@ -1429,6 +1449,59 @@ class App(tk.Tk):
         n = "Overlay running" if self.running() else "Overlay stopped"
         self.side_status.config(text="● " + n,
                                 fg=T["accent"] if self.running() else T["muted"])
+
+    def clear_session(self):
+        self.hist = []
+        self.heatgrid = np.zeros((40, 40))
+        self.draw_session(True)
+
+    def collect_session(self):
+        st = self.status
+        if st is None:
+            return
+        self.hist.append(float(st.get("pct", 0.0)))
+        del self.hist[:-340]
+        if st.get("status") == "tracking" and st.get("ok") and "cx" in st:
+            k = max(1.0, st.get("scale", 1.0))
+            dx, dy = (st["x"] - st["cx"]) / k, (st["y"] - st["cy"]) / k
+            gx, gy = int((dx + 100) / 5), int((dy + 100) / 5)
+            if 0 <= gx < 40 and 0 <= gy < 40:
+                self.heatgrid[gy, gx] += 1
+
+    def draw_session(self, force=False):
+        if "home" not in self.pages or not hasattr(self, "spark") \
+                or not self.spark.winfo_exists():
+            return
+        if not force and time.time() - getattr(self, "_ds", 0) < 1.5:
+            return
+        self._ds = time.time()
+        c = self.spark
+        c.delete("all")
+        W, H = sc(430), sc(150)
+        for f in (0.25, 0.5, 0.75):
+            c.create_line(0, H * f, W, H * f, fill=T["line"])
+        h = self.hist
+        if len(h) > 1:
+            pts = []
+            for i, v in enumerate(h):
+                pts += [i * W / 340.0, H - 6 - v * (H - 12)]
+            c.create_line(*pts, fill=T["accent"], width=sc(2), smooth=True)
+        else:
+            c.create_text(W / 2, H / 2, text="Start the overlay to see this fill",
+                          fill=T["muted"], font=F(12))
+        g = self.heatgrid
+        c = self.heat
+        c.delete("all")
+        mx = g.max()
+        cell = sc(150) / 40.0
+        if mx > 0:
+            for gy, gx in zip(*np.nonzero(g)):
+                v = (g[gy, gx] / mx) ** 0.5
+                c.create_rectangle(gx * cell, gy * cell, (gx + 1) * cell, (gy + 1) * cell,
+                                   fill=mix(T["card2"], T["accent"], v), outline="")
+        m = sc(150) / 2
+        c.create_line(m, 0, m, sc(150), fill=T["line"])
+        c.create_line(0, m, sc(150), m, fill=T["line"])
 
     def paint_home(self):
         if "home" not in self.pages or not hasattr(self, "dot"):
@@ -1558,6 +1631,10 @@ class App(tk.Tk):
             "background around the reticle is bright.",
             lambda p: Toggle(p, st["outline_auto"],
                              lambda v: self.style_set(outline_auto=v)))
+        self.ctl["pulse"] = row(
+            b, "Grow when you fire", "The crosshair opens a little while the "
+            "mouse button or right trigger is held. Only reads the button; sends nothing.",
+            lambda p: Toggle(p, st["pulse"], lambda v: self.style_set(pulse=v)))
         self.ctl["opacity"] = row(b, "Opacity", None, lambda p: Slider(
             p, 20, 100, st["opacity"], 5,
             lambda v: self.style_set(opacity=int(v)), width=150, fmt="{:.0f}%"))
@@ -1710,6 +1787,7 @@ class App(tk.Tk):
                          ("shape3", ("chevron", "triangle", "bracket"))):
             self.ctl[key].set(st["shape"] if st["shape"] in grp else "-", animate=False)
         self.ctl["outline_auto"].set(st["outline_auto"], animate=False)
+        self.ctl["pulse"].set(st["pulse"], animate=False)
         if self.hex.get().lower() != st["color"].lower():
             self.hex.delete(0, "end")
             self.hex.insert(0, st["color"])
