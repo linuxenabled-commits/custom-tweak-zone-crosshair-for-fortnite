@@ -828,6 +828,7 @@ MEMORY_ON = [False]    # the live tracker switches the memory on; tests leave it
 CALLS = [0]            # frame counter for the cadence above
 SCOPE_LAST = [None]    # where the scope tip was last found (to search near it)
 PREV = [""]            # kind of the last successful hit
+WARM_BIG = [0]          # last frame where the warm pass saw a medal / banner
 KIND = ["white"]       # what the last find_reticle call found: white / scope
 TRACE = [None]         # open csv file for --log: one line per frame (stick test)
 
@@ -863,6 +864,7 @@ def _try_warm(frame, sz, last, min_score, rank, free, recheck, wide=True):
     """Warm-coloured reticle (holo ring, red dot, orange brackets)."""
     raw = _warm_mask(frame)
     n = int(raw.sum())
+    WARM_BIG[0] = 1 if n > WARM_MAX else 0
     if n < 6 or n > WARM_MAX:
         return None                     # nothing, or a medal / banner / menu
     thin = _thin(raw)
@@ -1812,6 +1814,20 @@ class Tracker(threading.Thread):
         with self.lock:
             return dict(self.state)
 
+    def _lost_reason(self, frame):
+        """A short guess why the reticle was lost, for the on-screen message."""
+        try:
+            lum = float(frame[::6, ::6, :3].mean())
+        except Exception:
+            return "not found"
+        if WARM_BIG[0]:
+            return "gold pop-up on screen"
+        if lum > 165:
+            return "very bright scene"
+        if lum < 20:
+            return "very dark scene"
+        return "not in the search area"
+
     def toast(self, text):
         with self.lock:
             self.toasts.append(text)
@@ -1887,6 +1903,7 @@ class Tracker(threading.Thread):
         pending_n = 0
         sx, sy = float(self.cx), float(self.cy)
         frames = 0
+        frame = None
         det_sum = 0.0
         t_start = time.perf_counter()
         prev = {}
@@ -2200,7 +2217,7 @@ class Tracker(threading.Thread):
                 elif (lost_since is not None and not lost_told
                       and time.perf_counter() - lost_since > 2.0):
                     lost_told = True
-                    self.toast("Reticle lost")
+                    self.toast("Reticle lost: " + self._lost_reason(frame))
                 if det is not None:
                     if det.proven and not was_proven:
                         self.toast("Stick sync ready")

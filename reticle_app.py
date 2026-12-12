@@ -1004,6 +1004,11 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(200, self.poll)
         self.after(30, self.ticker)
+        if not shots:
+            if not self.cfg.data["app"]["wizard_done"]:
+                self.after(700, self.show_wizard)
+            elif self.cfg.data["app"]["last_seen"] != VERSION:
+                self.after(700, self.show_whatsnew)
         if self.cfg.data["updates"]["remind"] and not shots:
             self.after(2500, lambda: self.do_update_check(auto=True))
         if shots:
@@ -1802,6 +1807,11 @@ class App(tk.Tk):
         row(c, "Report a problem", "Zips the log, trace, debug pictures and settings "
                                    "into reports/. Nothing is sent anywhere.",
             lambda p: Button(p, "Make report", self.do_report, kind="ghost", h=34))
+        self.rec_btn = row(
+            c, "Record 10 seconds, then make a report",
+            "Something looks wrong? Start the overlay, do the thing, press this. "
+            "It saves 10 debug pictures and zips them up.",
+            lambda p: Button(p, "Record", self.record_problem, kind="ghost", h=34))
         row(c, "Debug pictures", "Pictures saved with F7 and when the reticle is lost.",
             lambda p: Button(p, "Open folder", lambda: self.open_dir("snaps"),
                              kind="ghost", h=34))
@@ -1814,6 +1824,24 @@ class App(tk.Tk):
             lambda p: Button(p, "Open folder", lambda: self.open_dir("logs"),
                              kind="ghost", h=34))
         tk.Frame(c, bg=T["card"], height=sc(8)).pack()
+
+    def record_problem(self):
+        if not self.running():
+            self.snack("Start the overlay first, then press Record.")
+            return
+        self.rec_btn.set_enabled(False)
+        self.rec_btn.text = "Recording..."
+        self.rec_btn.draw()
+
+        def tick(n):
+            if n < 10:
+                self.send_cmd("snap")
+                self.after(1000, lambda: tick(n + 1))
+            else:
+                self.rec_btn.text = "Record"
+                self.rec_btn.set_enabled(True)
+                self.do_report()
+        tick(0)
 
     def open_dir(self, name):
         p = os.path.join(APP_DIR, name)
@@ -2002,6 +2030,8 @@ class App(tk.Tk):
         Button(er, "Reset all settings", self.reset_settings, kind="danger", h=34).pack(side="left")
         Button(er, "Open app folder", lambda: os.startfile(APP_DIR), kind="ghost",
                h=34).pack(side="left", padx=sc(10))
+        Button(er, "Report a bug", self.report_bug, kind="ghost", h=34).pack(
+            side="left")
 
     def set_theme(self, v):
         self.cset(("app", "theme"), v)
@@ -2148,6 +2178,146 @@ class App(tk.Tk):
             self.after(0, lambda: self._update_installed(ok, msg))
         threading.Thread(target=work, daemon=True).start()
 
+    # ---- small dialogs: welcome wizard, what's new
+    def _dialog(self, title, w=560):
+        d = tk.Toplevel(self)
+        d.title(title)
+        d.configure(bg=T["card"])
+        d.resizable(False, False)
+        d.transient(self)
+        d.minsize(sc(w), 10)
+        return d
+
+    def _show_dialog(self, d):
+        d.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - d.winfo_width()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - d.winfo_height()) // 4
+        d.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        try:
+            hwnd = ctypes.windll.user32.GetParent(d.winfo_id())
+            v = ctypes.c_int(1 if T["bg"] == DARK["bg"] else 0)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(v), 4)
+        except Exception:
+            pass
+        d.focus_set()
+
+    def changelog_section(self, version):
+        try:
+            with open(os.path.join(APP_DIR, "CHANGELOG.md"), encoding="utf-8") as f:
+                txt = f.read()
+        except OSError:
+            return ""
+        out, on = [], False
+        for line in txt.splitlines():
+            if line.startswith("## "):
+                if on:
+                    break
+                on = line[3:].strip() == version
+                continue
+            if on and line.strip():
+                line = line.replace("`", "")
+                if line.startswith(" ") and out:
+                    out[-1] += " " + line.strip()      # wrapped line: join it
+                else:
+                    out.append(line)
+        return "\n".join(out)
+
+    def show_whatsnew(self):
+        self.cfg.data["app"]["last_seen"] = VERSION
+        self._save()
+        body = self.changelog_section(VERSION)
+        if not body:
+            return
+        d = self._dialog("What's new", 520)
+        tk.Label(d, text=f"What's new in {VERSION}", bg=T["card"], fg=T["text"],
+                 font=F(18, True)).pack(anchor="w", padx=sc(24), pady=(sc(22), sc(8)))
+        tk.Label(d, text=body, bg=T["card"], fg=T["muted"], font=F(13), justify="left",
+                 wraplength=sc(500)).pack(anchor="w", padx=sc(24))
+        Button(d, "Got it", d.destroy, h=38).pack(anchor="e", padx=sc(24), pady=sc(20))
+        self._show_dialog(d)
+
+    def show_wizard(self):
+        d = self._dialog("Welcome", 600)
+        self.wiz = {"i": 0, "d": d, "scene": None}
+        body = tk.Frame(d, bg=T["card"])
+        body.pack(fill="both", expand=True, padx=sc(26), pady=(sc(22), sc(6)))
+        bar = tk.Frame(d, bg=T["card"])
+        bar.pack(fill="x", padx=sc(26), pady=(sc(10), sc(22)))
+        steps = ["welcome", "look", "stick", "ready"]
+
+        def finish():
+            sc_ = self.wiz.get("scene")
+            if sc_ in self.scenes:
+                self.scenes.remove(sc_)
+            self.cfg.data["app"]["wizard_done"] = True
+            self.cfg.data["app"]["last_seen"] = VERSION
+            self._save()
+            d.destroy()
+
+        def render():
+            for w in body.winfo_children():
+                w.destroy()
+            for w in bar.winfo_children():
+                w.destroy()
+            i = self.wiz["i"]
+            name = steps[i]
+            tk.Label(body, text=f"Step {i + 1} of {len(steps)}", bg=T["card"],
+                     fg=T["accent"], font=F(12, True)).pack(anchor="w")
+
+            def para(txt, title):
+                tk.Label(body, text=title, bg=T["card"], fg=T["text"],
+                         font=F(20, True)).pack(anchor="w", pady=(sc(4), sc(8)))
+                tk.Label(body, text=txt, bg=T["card"], fg=T["muted"], font=F(13),
+                         justify="left", wraplength=sc(540)).pack(anchor="w")
+            if name == "welcome":
+                para("This app draws your own crosshair on top of the game reticle, "
+                     "even when Tweak Zone moves that reticle off the middle.\n\n"
+                     "Keep the game reticle turned ON, and play in windowed or "
+                     "borderless mode. Not for ranked or tournaments. Nothing "
+                     "leaves your PC except the optional update check.", "Welcome")
+            elif name == "look":
+                para("Click the button to try the looks. You can change everything "
+                     "later in Crosshair.", "Pick a look")
+                if self.wiz["scene"] is None or not self.wiz["scene"].winfo_exists():
+                    pass
+                scn = Scene(body, 520, 150, self.cfg, zoom=2.2, bgcol=T["card"])
+                scn.pack(pady=sc(12))
+                self.scenes.append(scn)
+                self.wiz["scene"] = scn
+                names = [(n, n) for n in self.cfg.all_presets()]
+                Cycle(body, names, self.cfg.data["preset"],
+                      lambda v: (self.cfg.apply_preset(v), scn.set_style(self.cfg.data["style"])),
+                      w=220).pack(anchor="w")
+            elif name == "stick":
+                para("Tweak Zone moves the reticle when you push the right stick. "
+                     "A 15 second calibration teaches the app by how much, so it "
+                     "finds the reticle faster and holds it better.\n\nOpen a "
+                     "creative match, then use Tools > Calibrate stick. You can "
+                     "skip this for now.", "Teach it your stick")
+            else:
+                h = self.cfg.data["hotkeys"]
+                para(f"Press Start on the Home page, then play.\n\n"
+                     f"{h['preset']}: next look      {h['toggle']}: crosshair on / off\n"
+                     f"{h['snap']}: save a debug picture      {h['quit']}: quit the overlay",
+                     "You are ready")
+            if i > 0:
+                Button(bar, "Back", lambda: go(-1), kind="ghost", h=38).pack(side="left")
+            Button(bar, "Skip", finish, kind="ghost", h=38).pack(side="left", padx=sc(8))
+            if i < len(steps) - 1:
+                Button(bar, "Next", lambda: go(1), h=38).pack(side="right")
+            else:
+                Button(bar, "Start the overlay",
+                       lambda: (None if self.running() else self.toggle_engine(), finish()),
+                       h=38).pack(side="right")
+                Button(bar, "Done", finish, kind="ghost", h=38).pack(side="right", padx=sc(8))
+
+        def go(n):
+            self.wiz["i"] += n
+            render()
+        d.protocol("WM_DELETE_WINDOW", finish)
+        render()
+        self._show_dialog(d)
+
     def relaunch(self):
         try:
             subprocess.Popen([python_exe(windowless=True),
@@ -2191,6 +2361,17 @@ class App(tk.Tk):
     def open_release(self):
         if self.update_info:
             webbrowser.open(self.update_info[1])
+
+    def report_bug(self):
+        """Open a prefilled GitHub issue in the browser. The user presses submit."""
+        import urllib.parse
+        repo = self.cfg.data["updates"]["repo"].strip() or eng.DEFAULT_REPO
+        body = (f"**What happened?**\n\n\n**What did you expect?**\n\n\n---\n"
+                f"App {VERSION}, Python {sys.version.split()[0]}, "
+                f"Windows {sys.getwindowsversion().major}.{sys.getwindowsversion().build}\n"
+                "Tip: attach a report zip from Tools > Make report if you can.")
+        q = urllib.parse.urlencode({"title": "Bug: ", "body": body})
+        webbrowser.open(f"https://github.com/{repo}/issues/new?{q}")
 
     def reset_settings(self):
         if messagebox.askyesno("Reticle Overlay", "Reset every setting and all saved looks?"):
