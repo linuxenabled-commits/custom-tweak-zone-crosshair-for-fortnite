@@ -157,7 +157,7 @@ MSS = getattr(mss, "MSS", mss.mss)  # new name in mss 10+, same object
 
 # ---------------------------------------------------------- app settings ---
 
-VERSION = "1.5.7"
+VERSION = "1.5.8"
 DEFAULT_REPO = "linuxenabled-commits/custom-tweak-zone-crosshair-for-fortnite"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
@@ -209,7 +209,7 @@ DEFAULTS = {
     },
     "display": {"show_fps": False, "toasts": True, "debug_log": True},
     "game": {"only_when_focused": True, "autostart_with_game": False},
-    "updates": {"remind": True, "repo": DEFAULT_REPO},
+    "updates": {"remind": True, "repo": DEFAULT_REPO, "check_hours": 6, "auto_install": False},
     "app": {"start_with_windows": False, "theme": "dark", "accent": "#3DDC97",
             "last_seen": "", "wizard_done": False, "tray": False, "intro": True,
             "daily_look": False, "daily_date": "", "geometry": "", "compact": False,
@@ -371,6 +371,8 @@ def sanitize(d):
     u = d["updates"]
     u["remind"] = bool(u.get("remind", True))
     u["repo"] = str(u.get("repo") or DEFAULT_REPO).strip()[:100]
+    u["check_hours"] = u.get("check_hours") if u.get("check_hours") in (0, 1, 6, 24) else 6
+    u["auto_install"] = bool(u.get("auto_install", False))
     if not isinstance(d.get("user_presets"), dict):
         d["user_presets"] = {}
     d["user_presets"] = {str(k)[:24]: sanitize_style(v)

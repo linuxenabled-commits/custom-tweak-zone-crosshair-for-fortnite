@@ -1533,6 +1533,8 @@ class App(tk.Tk):
         if self.cfg.data["updates"]["remind"]:
             self.after(2500, lambda: self.do_update_check(auto=True))
         self.after(1400, self.prebuild_pages)
+        self.last_auto = time.time()
+        self.after(60000, self.update_timer)
 
     def fade_in(self):
         a = Anim(self)
@@ -3320,8 +3322,9 @@ class App(tk.Tk):
         tk.Frame(b, bg=T["card"], height=sc(8)).pack()
 
         c = card(wrap, "Updates",
-                 "Each launch the app asks api.github.com for the newest release (no personal "
-                 "data is sent). If there is one, it asks before it updates anything.")
+                 "The app asks api.github.com for the newest release at launch and then every few "
+                 "hours while it is open (no personal data is sent). It only works while the app is "
+                 "open. By default it asks before it updates anything.")
         c.pack(fill="x")
         u = self.cfg.data["updates"]
         rr = tk.Frame(c, bg=T["card"])
@@ -3346,6 +3349,14 @@ class App(tk.Tk):
         if list_backups():
             self.rb_btn.pack(anchor="w", padx=sc(18), pady=(0, sc(6)))
         self.upd_btn = Button(c, "Open release page", self.open_release, kind="ghost", h=32, size=12)
+        row(c, "Check while the app is open", "How often the app looks again after it has started.",
+            lambda p: Cycle(p, [(0, "Launch only"), (1, "Every hour"), (6, "Every 6 hours"),
+                                (24, "Every day")], u["check_hours"],
+                            lambda v: self.cset(("updates", "check_hours"), int(v)), w=150))
+        row(c, "Install updates automatically", "Downloads and installs by itself when the "
+            "overlay is not running, then asks if you want to restart. You can always go back to "
+            "the previous version below.",
+            lambda p: Toggle(p, u["auto_install"], lambda v: self.cset(("updates", "auto_install"), bool(v))))
         self.remind_toggle = row(c, "Remind me about updates on launch", None,
             lambda p: Toggle(p, u["remind"],
                              lambda v: self.cset(("updates", "remind"), v)))
@@ -4145,6 +4156,43 @@ class App(tk.Tk):
         if not auto:
             self.snack("Checking for updates...")
 
+    def update_timer(self):
+        """While the app is open: look for updates every few hours."""
+        u = self.cfg.data["updates"]
+        hours = u.get("check_hours", 6)
+        if (u["remind"] and hours > 0 and not getattr(self, "upd_busy", False)
+                and time.time() - self.last_auto >= hours * 3600):
+            self.last_auto = time.time()
+            self.do_update_check(auto=True)
+        self.after(60000, self.update_timer)
+
+    def auto_install(self, tag, zurl):
+        """Download and install in the background, then offer a restart."""
+        if getattr(self, "upd_busy", False):
+            return
+        self.upd_busy = True
+        self.snack(f"Installing update {tag} in the background...", 3500)
+
+        def work():
+            ok, msg = install_update(zurl)
+            self.after(0, lambda: self._auto_installed(tag, ok, msg))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _auto_installed(self, tag, ok, msg):
+        self.upd_busy = False
+        if not ok:
+            self.snack("Automatic update failed: " + msg, 6000)
+            return
+        self.updated_to = tag
+        self.update_info = None
+        if messagebox.askyesno("Reticle Overlay", f"Updated to {tag}.\n\nRestart the app now to use it?"):
+            if self.running():
+                self.stop_engine()
+            self.relaunch()
+            self.after(600, self.on_close)
+        else:
+            self.snack(f"{tag} is installed. It starts next time you open the app.", 5000)
+
     def _update_done(self, res, err, auto=False):
         self.update_info = None
         if err:
@@ -4154,6 +4202,9 @@ class App(tk.Tk):
             if newer(tag, VERSION):
                 msg = f"New version {tag} is available (you have v{VERSION})."
                 self.update_info = (tag, url, zurl)
+                if tag == getattr(self, "updated_to", None):
+                    self.update_info = None
+                    return
             else:
                 msg = f"You are up to date (v{VERSION}, latest {tag})."
         if hasattr(self, "upd_lbl") and self.upd_lbl.winfo_exists():
@@ -4161,7 +4212,16 @@ class App(tk.Tk):
             if self.update_info and not self.upd_btn.winfo_ismapped():
                 self.upd_btn.pack(anchor="w", padx=sc(18), pady=(0, sc(8)),
                                   before=self.upd_lbl.master.winfo_children()[-1])
-        if self.update_info:
+        if self.update_info and auto and self.cfg.data["updates"]["auto_install"] \
+                and not self.running():
+            self.auto_install(self.update_info[0], self.update_info[2])
+        elif self.update_info and auto and self.running():
+            # never pop a window over a match: just say it quietly, once
+            if getattr(self, "announced", None) != self.update_info[0]:
+                self.announced = self.update_info[0]
+                self.snack(f"Update {self.update_info[0]} is ready. Install it from Settings > Updates "
+                           "when you are done playing.", 6000)
+        elif self.update_info:
             self.ask_update()
         elif not auto:
             self.snack(msg)

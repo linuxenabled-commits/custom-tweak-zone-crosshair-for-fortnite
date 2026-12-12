@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.8
+
+- Update checks on a timer while the app is open (Settings > Updates: launch only, every hour, every 6 hours (default), every day).
+- Optional "Install updates automatically": downloads and installs by itself when the overlay is not running, then asks if you want to restart. While the overlay is running it only shows a quiet note, never a pop-up.
+- Note: checks only happen while the app is open.
+
 ## 1.5.7
 
 - Faster tracking: the screen is grabbed on a second thread while the last picture is analysed ("Fast capture", Tracking page, on by default). In a desktop test the tracking rate went from 57 to 82 fps. The crosshair itself was already drawn at screen speed with Glide; this makes the data it follows fresher.
