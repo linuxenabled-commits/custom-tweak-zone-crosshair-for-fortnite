@@ -19,7 +19,7 @@ import urllib.request
 import zlib
 from ctypes import wintypes
 
-CLIENT_ID = ""            # owner: put the GitHub App client id here
+CLIENT_ID = "Iv23liXZWy8nNrEc5EQg"   # public id of the project's GitHub App (not a secret)
 API = "https://api.github.com"
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 400 * 1024
