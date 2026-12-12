@@ -76,6 +76,17 @@ def apply_theme(theme="dark", accent="#3DDC97", contrast=False):
     T["on_accent"] = "#06130C" if (0.299 * r + 0.587 * g + 0.114 * b) > 120 else "#FFFFFF"
 
 
+def err_text(exc):
+    """Readable text for a failed GitHub call, and a note in logs/signin.txt."""
+    try:
+        os.makedirs(LOGS_DIR, exist_ok=True)
+        with open(os.path.join(LOGS_DIR, "signin.txt"), "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {exc!r}\n")
+    except Exception:
+        pass
+    return contribute.explain_error(exc) + "  [" + repr(exc)[:110] + "]"
+
+
 def sc(n):
     return int(round(n * SCALE[0]))
 
@@ -2197,15 +2208,20 @@ class App(tk.Tk):
         tk.Label(b, text="Status colors: green = locked, yellow = learning, red = lost.",
                  bg=T["card"], fg=T["muted"], font=F(11)).pack(
             anchor="w", padx=sc(18), pady=(0, sc(4)))
-        sw = tk.Frame(b, bg=T["card"])
-        sw.pack(anchor="w", padx=sc(18), pady=(sc(4), sc(4)))
-        for col in ("#00FF66", "#00E5FF", "#FF4FD8", "#FFE600", "#FF3B30",
-                    "#FFFFFF", "#8A5CFF", "#FF9F0A"):
-            c = tk.Canvas(sw, width=sc(28), height=sc(28), bg=T["card"],
-                          highlightthickness=0, cursor="hand2")
-            c.create_oval(2, 2, sc(26), sc(26), fill=col, outline=T["line"])
-            c.bind("<Button-1>", lambda e, col=col: self.pick_color(col))
-            c.pack(side="left", padx=sc(3))
+        PALETTE = ("#00FF66", "#00E5FF", "#FF4FD8", "#FFE600", "#FF3B30", "#FFFFFF", "#8A5CFF", "#FF9F0A",
+                   "#39FF14", "#7FDBFF", "#0074D9", "#B10DC9", "#F012BE", "#FF851B", "#FFD23F", "#2ECC40",
+                   "#01FF70", "#FF6B6B", "#C0C0C0", "#000000", "#FF1493", "#00CED1", "#ADFF2F", "#FF4500")
+        for i in range(0, len(PALETTE), 8):
+            sw = tk.Frame(b, bg=T["card"])
+            sw.pack(anchor="w", padx=sc(15), pady=(sc(2), 0))
+            for col in PALETTE[i:i + 8]:
+                c = tk.Canvas(sw, width=sc(28), height=sc(28), bg=T["card"],
+                              highlightthickness=0, cursor="hand2")
+                c.create_oval(2, 2, sc(26), sc(26), fill=col, outline=T["line"])
+                c.bind("<Button-1>", lambda e, col=col: self.pick_color(col))
+                c.pack(side="left", padx=sc(3))
+        Button(b, "Color wheel...", self.color_wheel, kind="ghost", h=32).pack(
+            anchor="w", padx=sc(18), pady=(sc(8), sc(2)))
         hx = tk.Frame(b, bg=T["card"])
         hx.pack(anchor="w", padx=sc(18), pady=(sc(2), sc(6)))
         tk.Label(hx, text="Hex", bg=T["card"], fg=T["muted"], font=F(12)).pack(
@@ -2291,6 +2307,82 @@ class App(tk.Tk):
         self.cfg.apply_preset(name)
         self.refresh_crosshair()
         self.snack("Look: " + name)
+
+    def color_wheel(self):
+        """A hue / saturation disc plus a brightness slider. Applies live."""
+        import colorsys
+        import math
+        d = self._dialog("Color wheel", 380)
+        body = tk.Frame(d, bg=T["card"])
+        body.pack(padx=sc(24), pady=sc(18))
+        R = sc(110)
+        img = tk.PhotoImage(width=2 * R, height=2 * R)
+        st = {"h": 0.0, "s": 0.0, "v": 1.0}
+        try:
+            r0, g0, b0 = (int(self.cfg.data["style"]["color"][i:i + 2], 16) / 255 for i in (1, 3, 5))
+            st["h"], st["s"], st["v"] = colorsys.rgb_to_hsv(r0, g0, b0)
+        except Exception:
+            pass
+
+        def build_img():
+            rows = []
+            for y in range(2 * R):
+                row_ = []
+                for x in range(2 * R):
+                    dx, dy = x - R, y - R
+                    rr = math.hypot(dx, dy)
+                    if rr > R:
+                        row_.append(T["card"])
+                    else:
+                        h = (math.atan2(-dy, dx) / (2 * math.pi)) % 1.0
+                        r, g, b = colorsys.hsv_to_rgb(h, rr / R, st["v"])
+                        row_.append("#%02x%02x%02x" % (int(r * 255), int(g * 255), int(b * 255)))
+                rows.append("{" + " ".join(row_) + "}")
+            img.put(" ".join(rows))
+        build_img()
+        cv = tk.Canvas(body, width=2 * R, height=2 * R, bg=T["card"], highlightthickness=0,
+                       cursor="crosshair")
+        cv.pack()
+        cv.create_image(0, 0, image=img, anchor="nw")
+        mark = cv.create_oval(0, 0, 0, 0, outline="#FFFFFF", width=2)
+        prev = tk.Canvas(body, width=2 * R, height=sc(34), bg=T["card"], highlightthickness=0)
+        prev.pack(pady=(sc(10), sc(4)))
+        hexl = tk.Label(body, text="", bg=T["card"], fg=T["text"], font=("Consolas", -sc(14)))
+        hexl.pack()
+
+        def current():
+            r, g, b = colorsys.hsv_to_rgb(st["h"], st["s"], st["v"])
+            return "#%02X%02X%02X" % (int(r * 255), int(g * 255), int(b * 255))
+
+        def show(apply=True):
+            ang = st["h"] * 2 * math.pi
+            mx, my = R + math.cos(ang) * st["s"] * R, R - math.sin(ang) * st["s"] * R
+            cv.coords(mark, mx - 6, my - 6, mx + 6, my + 6)
+            col = current()
+            prev.delete("all")
+            prev.create_rectangle(0, 0, 2 * R, sc(34), fill=col, outline=T["line"])
+            hexl.config(text=col)
+            if apply:
+                self.style_set(color=col, color_mode="custom")
+
+        def click(e):
+            dx, dy = e.x - R, e.y - R
+            rr = min(1.0, math.hypot(dx, dy) / R)
+            st["h"] = (math.atan2(-dy, dx) / (2 * math.pi)) % 1.0
+            st["s"] = rr
+            show()
+        cv.bind("<Button-1>", click)
+        cv.bind("<B1-Motion>", click)
+
+        def bright(v):
+            st["v"] = float(v) / 100.0
+            build_img()
+            show()
+        Slider(body, 10, 100, int(st["v"] * 100), 1, bright, width=170,
+               fmt="{:.0f} %").pack(pady=(sc(8), 0))
+        Button(body, "Done", d.destroy, h=36).pack(pady=(sc(12), 0))
+        show(apply=False)
+        self._show_dialog(d)
 
     def pick_color(self, col):
         col = col.strip()
@@ -2688,7 +2780,8 @@ class App(tk.Tk):
                 try:
                     flow = contribute.start_device_flow(cid)
                 except Exception as exc:
-                    self.after(0, lambda: fail(contribute.explain_error(exc)))
+                    msg = err_text(exc)
+                    self.after(0, lambda msg=msg: fail(msg))
                     return
                 self.after(0, lambda: show_code(flow))
                 t_end = time.time() + int(flow.get("expires_in", 600))
@@ -2698,14 +2791,16 @@ class App(tk.Tk):
                     try:
                         tok, err = contribute.poll_device_flow(cid, flow["device_code"])
                     except Exception as exc:
-                        self.after(0, lambda: fail(contribute.explain_error(exc)))
+                        msg = err_text(exc)
+                        self.after(0, lambda msg=msg: fail(msg))
                         return
                     if tok:
                         try:
                             login = contribute.whoami(tok)
                             contribute.save_token(tok, login)
                         except Exception as exc:
-                            self.after(0, lambda: fail(contribute.explain_error(exc)))
+                            msg = err_text(exc)
+                            self.after(0, lambda msg=msg: fail(msg))
                             return
                         state["token"], state["login"] = tok, login
                         self.account = login
@@ -3246,7 +3341,8 @@ class App(tk.Tk):
             try:
                 flow = contribute.start_device_flow(cid)
             except Exception as exc:
-                self.after(0, lambda: text(contribute.explain_error(exc), "Could not start", T["bad"]))
+                msg = err_text(exc)
+                self.after(0, lambda msg=msg: text(msg, "Could not start", T["bad"]))
                 return
             self.after(0, lambda: show(flow))
             t_end = time.time() + int(flow.get("expires_in", 600))
@@ -3261,7 +3357,8 @@ class App(tk.Tk):
                         self.after(0, lambda: done(login))
                         return
                 except Exception as exc:
-                    self.after(0, lambda: text(contribute.explain_error(exc), "Could not finish", T["bad"]))
+                    msg = err_text(exc)
+                    self.after(0, lambda msg=msg: text(msg, "Could not finish", T["bad"]))
                     return
                 if err == "slow_down":
                     wait += 5

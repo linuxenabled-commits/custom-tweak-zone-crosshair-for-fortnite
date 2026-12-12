@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.2
+
+- Colors: 24 ready-made colors and a Color wheel (hue, saturation, brightness) that applies live.
+- Sign-in errors now show the real reason, and are written to logs/signin.txt.
+- The stick sync is less quick to give up (needs 5 misses of 30 px instead of 3 of 22 px), so it stays "green" longer.
+
 ## 1.5.1
 
 - New `Install.bat`: one double-click installs everything and makes the desktop shortcut.

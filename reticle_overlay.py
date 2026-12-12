@@ -120,8 +120,8 @@ STICK_KEEP = 150       # samples kept for the offset fit
 STICK_ERR = 10.0       # biggest fit error still trusted (px)
 STICK_PROVEN_HITS = 60 # clean hits needed before the prediction is used
 STICK_FITS = 6         # fit updates needed before the prediction is used
-STICK_MISS_PX = 22     # reticle this far from the prediction = disagreement
-STICK_MISS_MAX = 3     # disagreements in a row that drop the fit
+STICK_MISS_PX = 30     # reticle this far from the prediction = disagreement
+STICK_MISS_MAX = 5     # disagreements in a row that drop the fit
 PRED_MAX_FRAMES = 4    # frames the stick alone may steer the crosshair
 
 COLOR = "#00FF66"      # green: reticle found and working
@@ -157,7 +157,7 @@ MSS = getattr(mss, "MSS", mss.mss)  # new name in mss 10+, same object
 
 # ---------------------------------------------------------- app settings ---
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 DEFAULT_REPO = "linuxenabled-commits/custom-tweak-zone-crosshair-for-fortnite"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
