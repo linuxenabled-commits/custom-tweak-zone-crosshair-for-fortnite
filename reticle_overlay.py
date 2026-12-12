@@ -157,7 +157,7 @@ MSS = getattr(mss, "MSS", mss.mss)  # new name in mss 10+, same object
 
 # ---------------------------------------------------------- app settings ---
 
-VERSION = "1.5.4"
+VERSION = "1.5.5"
 DEFAULT_REPO = "linuxenabled-commits/custom-tweak-zone-crosshair-for-fortnite"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
@@ -220,6 +220,8 @@ DEFAULTS = {
     "fire": {"joy_button": 7, "joy_axis": "", "axis_rest": 0, "axis_dir": 1},
     "fire_profiles": {},
     "tweak_history": [], "friends": {}, "stats": {},
+    "game_pad": {"hip_x": 50, "hip_y": 50, "ads_x": 50, "ads_y": 50, "tweak": 10.0,
+                 "deadzone": 5, "curve": "linear", "use_in_fit": False},
     "kind_looks": {},
     "calibration": {},
     "memory": {"last_kind": ""},
@@ -328,10 +330,18 @@ def sanitize(d):
         a[k] = bool(a.get(k, DEFAULTS["app"][k]))
     a["daily_date"] = str(a.get("daily_date", ""))[:10]
     a["geometry"] = str(a.get("geometry", ""))[:40]
+    gp = d.get("game_pad") if isinstance(d.get("game_pad"), dict) else {}
+    base = DEFAULTS["game_pad"]
+    d["game_pad"] = {
+        **{k: int(_num(gp.get(k, base[k]), 1, 100, base[k])) for k in ("hip_x", "hip_y", "ads_x", "ads_y")},
+        "tweak": float(_num(gp.get("tweak", base["tweak"]), 0, 100, base["tweak"])),
+        "deadzone": int(_num(gp.get("deadzone", base["deadzone"]), 0, 50, base["deadzone"])),
+        "curve": gp.get("curve") if gp.get("curve") in ("linear", "exponential") else "linear",
+        "use_in_fit": bool(gp.get("use_in_fit", False))}
     th = d.get("tweak_history")
     d["tweak_history"] = [
         {"tz": float(_num(h.get("tz", 0), 0, 100, 0)), "gain": float(_num(h.get("gain", 0), 0, 5000, 0)),
-         "date": str(h.get("date", ""))[:16]}
+         "date": str(h.get("date", ""))[:16], "sig": str(h.get("sig", ""))[:80]}
         for h in (th if isinstance(th, list) else []) if isinstance(h, dict)][-20:]
     fr_ = d.get("friends")
     d["friends"] = {str(k)[:24]: str(v)[:3000] for k, v in fr_.items()
@@ -803,6 +813,8 @@ class Stick:
             self.axes = ("dwRpos", "dwUpos")
         # otherwise keep Z and R: the fit test throws a wrong pair away
 
+    shape = None     # (in-game dead zone 0..1, exponential?) when the user asked for it
+
     def connected(self):
         if self.dll is not None and self.slot is not None:
             st = XINPUT_STATE()
@@ -890,8 +902,18 @@ class Stick:
             y = -(getattr(info, self.axes[1]) - 32767.5) / 32767.5
         else:
             return None
-        if (x * x + y * y) ** 0.5 < STICK_DEAD:
+        m = (x * x + y * y) ** 0.5
+        if m < STICK_DEAD:
             return 0.0, 0.0
+        if self.shape is not None:
+            dz, expo = self.shape
+            if m <= dz:
+                return 0.0, 0.0
+            m2 = min(1.0, (m - dz) / (1.0 - dz))
+            if expo:
+                m2 = m2 ** 2
+            k = m2 / m
+            x, y = x * k, y * k
         return max(-1.0, min(1.0, x)), max(-1.0, min(1.0, y))
 
 
@@ -2173,6 +2195,11 @@ class Tracker(threading.Thread):
             live["pad"] = PAD_COMBOS.get(cfg.data["pad_toggle"], 0)
             live["auto_out"] = bool(cfg.style().get("outline_auto"))
             live["pulse"] = bool(cfg.style().get("pulse"))
+            gp = cfg.data["game_pad"]
+            shape = ((gp["deadzone"] / 100.0, gp["curve"] == "exponential")
+                     if gp["use_in_fit"] else None)
+            if self.stick is not None:
+                self.stick.shape = shape
             self.smooth_on = self.smooth_arg and bool(t["smoothing"])
             strength = (live.get("auto_str", t["smooth_strength"]) if t["smooth_auto"]
                         else t["smooth_strength"])

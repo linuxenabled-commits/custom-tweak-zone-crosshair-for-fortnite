@@ -3697,6 +3697,7 @@ class App(tk.Tk):
         self.calib_lbl.pack(side="left", padx=sc(8))
         self.refresh_calib()
 
+        self.build_gamepad_card(wrap)
         self.build_tweak_card(wrap)
 
         d = card(wrap, "Shortcut on the pad")
@@ -3735,6 +3736,88 @@ class App(tk.Tk):
             msg += "That is a lot. Your stick may be worn."
         self.snack(msg, 6000)
 
+    def gp_sig(self):
+        g = self.cfg.data["game_pad"]
+        return (f"hip {g['hip_x']}/{g['hip_y']} ads {g['ads_x']}/{g['ads_y']} "
+                f"{g['curve'][:3]} dz{g['deadzone']}")
+
+    def build_gamepad_card(self, wrap):
+        g = self.cfg.data["game_pad"]
+        c = card(wrap, "My in-game controller settings",
+                 "Copy these from Fortnite's controller settings (1 to 100 %). They tell the app "
+                 "how your stick behaves, so the Tweak Zone helper compares like with like.")
+        c.pack(fill="x", pady=(sc(14), 0))
+        self.gp_vars = {}
+
+        def entry(parent, key, width=5):
+            v = tk.StringVar(value=str(g[key]))
+            self.gp_vars[key] = v
+            tk.Entry(parent, textvariable=v, width=width, bg=T["card2"], fg=T["text"], relief="flat",
+                     insertbackground=T["text"], font=F(13), highlightthickness=1,
+                     highlightbackground=T["line"], highlightcolor=T["accent"]).pack(
+                side="left", padx=(sc(6), sc(14)), ipady=sc(4))
+
+        def line(label, pairs):
+            r = tk.Frame(c, bg=T["card"])
+            r.pack(fill="x", padx=sc(18), pady=(sc(8), 0))
+            tk.Label(r, text=label, bg=T["card"], fg=T["text"], font=F(13, True), width=24,
+                     anchor="w").pack(side="left")
+            for lab, key in pairs:
+                tk.Label(r, text=lab, bg=T["card"], fg=T["muted"], font=F(12)).pack(side="left")
+                entry(r, key)
+        line("Hipfire sensitivity %", [("Horizontal", "hip_x"), ("Vertical", "hip_y")])
+        line("Aim (ADS) sensitivity %", [("Horizontal", "ads_x"), ("Vertical", "ads_y")])
+        line("Tweak Zone %", [("", "tweak")])
+        line("Dead zone % (in game)", [("", "deadzone")])
+        r = tk.Frame(c, bg=T["card"])
+        r.pack(fill="x", padx=sc(18), pady=(sc(10), 0))
+        tk.Label(r, text="Aim curve", bg=T["card"], fg=T["text"], font=F(13, True), width=24,
+                 anchor="w").pack(side="left")
+        self.gp_curve = g["curve"]
+
+        def set_curve(v):
+            self.gp_curve = v
+        Segmented(r, [("linear", "Linear"), ("exponential", "Exponential")], g["curve"],
+                  set_curve, h=32).pack(side="left")
+        row(c, "Use these in the stick fit", "Experimental. Lets the tool take your dead zone and "
+            "curve into account when it learns how the stick moves the reticle. Calibrate again "
+            "after changing it.",
+            lambda p: Toggle(p, g["use_in_fit"], self.gp_use_toggle))
+        br = tk.Frame(c, bg=T["card"])
+        br.pack(fill="x", padx=sc(18), pady=(sc(8), sc(16)))
+        Button(br, "Save my settings", self.save_gamepad, h=36).pack(side="left")
+
+    def gp_use_toggle(self, v):
+        self.cfg.data["game_pad"]["use_in_fit"] = bool(v)
+        self._save()
+        self.snack("Calibrate the stick again for best results" if v else "Stick fit uses the plain stick")
+
+    def save_gamepad(self):
+        g = dict(self.cfg.data["game_pad"])
+        try:
+            for k in ("hip_x", "hip_y", "ads_x", "ads_y"):
+                v = int(float(self.gp_vars[k].get().replace(",", ".")))
+                if not 1 <= v <= 100:
+                    raise ValueError(f"{k.replace('_', ' ')} must be 1 to 100")
+                g[k] = v
+            tz = float(self.gp_vars["tweak"].get().replace(",", "."))
+            if not 0 <= tz <= 100:
+                raise ValueError("Tweak Zone must be 0 to 100")
+            g["tweak"] = tz
+            dz = int(float(self.gp_vars["deadzone"].get().replace(",", ".")))
+            if not 0 <= dz <= 50:
+                raise ValueError("Dead zone must be 0 to 50")
+            g["deadzone"] = dz
+        except ValueError as exc:
+            self.snack(str(exc) if "must" in str(exc) else "Type numbers only", 4000)
+            return
+        g["curve"] = self.gp_curve
+        self.cfg.data["game_pad"] = g
+        self._save()
+        if hasattr(self, "tz_var"):
+            self.tz_var.set(f"{g['tweak']:g}")
+        self.snack("Saved")
+
     def build_tweak_card(self, wrap):
         c = card(wrap, "Tweak Zone helper", "Tell the app which Tweak Zone % you play, calibrate, "
                  "then save. With two or more saved points it can estimate the % you need for "
@@ -3743,8 +3826,7 @@ class App(tk.Tk):
         r = tk.Frame(c, bg=T["card"])
         r.pack(fill="x", padx=sc(18), pady=(sc(8), sc(4)))
         tk.Label(r, text="My Tweak Zone %", bg=T["card"], fg=T["muted"], font=F(12)).pack(side="left")
-        self.tz_var = tk.StringVar(value=str(self.cfg.data["tweak_history"][-1]["tz"]
-                                              if self.cfg.data["tweak_history"] else ""))
+        self.tz_var = tk.StringVar(value=f"{self.cfg.data['game_pad']['tweak']:g}")
         tk.Entry(r, textvariable=self.tz_var, width=6, bg=T["card2"], fg=T["text"], relief="flat",
                  insertbackground=T["text"], font=F(13)).pack(side="left", padx=sc(8), ipady=sc(4))
         Button(r, "Save with my calibration", self.save_tweak, kind="ghost", h=34).pack(side="left")
@@ -3780,32 +3862,38 @@ class App(tk.Tk):
             self.snack("Calibrate the stick first (Stick sync card above)")
             return
         h = [x for x in self.cfg.data["tweak_history"] if abs(x["tz"] - tz) > 1e-6]
-        h.append({"tz": tz, "gain": round(g, 1), "date": time.strftime("%Y-%m-%d %H:%M")})
+        h.append({"tz": tz, "gain": round(g, 1), "date": time.strftime("%Y-%m-%d %H:%M"),
+                  "sig": self.gp_sig()})
         self.cfg.data["tweak_history"] = h[-20:]
         self._save()
         self.draw_tweak()
         self.snack("Saved")
 
     def estimate_tweak(self):
-        h = self.cfg.data["tweak_history"]
+        allh = self.cfg.data["tweak_history"]
+        h = [x for x in allh if x.get("sig", "") == self.gp_sig()]
         try:
             want = float(self.reach_var.get().replace(",", "."))
         except ValueError:
             self.snack("Type the reach in pixels, like 120")
             return
         if not h:
-            self.snack("Save at least one point first")
+            self.snack("No saved point matches your current game settings. Save one first." if allh
+                       else "Save at least one point first", 4000)
             return
         k = sum(x["gain"] / x["tz"] for x in h) / len(h)      # px per %
         self.tz_lbl.config(text=f"For a reach of {want:.0f} px try about "
                                 f"{want / k:.1f} % Tweak Zone (assumes reach grows evenly with the %).")
 
     def draw_tweak(self):
-        cv, h = self.tz_cv, sorted(self.cfg.data["tweak_history"], key=lambda x: x["tz"])
+        cv = self.tz_cv
+        h = sorted([x for x in self.cfg.data["tweak_history"] if x.get("sig", "") == self.gp_sig()],
+                   key=lambda x: x["tz"])
         cv.delete("all")
         W, H = sc(620), sc(130)
         if not h:
-            cv.create_text(W / 2, H / 2, text="Saved points show up here", fill=T["muted"], font=F(12))
+            cv.create_text(W / 2, H / 2, text="Points saved with your current game settings show up here",
+                           fill=T["muted"], font=F(12))
             self.tz_lbl.config(text="")
             return
         xs, ys = [x["tz"] for x in h], [x["gain"] for x in h]

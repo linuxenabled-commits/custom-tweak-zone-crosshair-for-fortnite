@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.5
+
+- Controller > "My in-game controller settings": hipfire and aim sensitivity (horizontal and vertical, 1 to 100 %), Tweak Zone %, in-game dead zone and aim curve (linear or exponential).
+- The Tweak Zone helper now saves each point together with these settings and only compares points made with the same settings.
+- Optional (experimental) "Use these in the stick fit": the tool applies your dead zone and curve when it learns how the stick moves the reticle.
+
 ## 1.5.4
 
 - Taskbar pin: the window now tells Windows its name, icon and how to relaunch it, so "Pin to taskbar" gives a Reticle Overlay icon that opens the app (before it pinned a plain Python icon).
