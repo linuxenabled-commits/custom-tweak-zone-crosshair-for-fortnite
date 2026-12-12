@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0
+
+- Update check on every launch (repo is preset). If a newer release exists, a dialog asks:
+  Update now / Not now (asks again next launch) / Don't remind me again (off until you turn
+  it on in Settings > Updates).
+- "Update now" downloads the release from GitHub, copies the files over the app folder
+  (settings, logs and reports are untouched) and restarts the app. A git checkout uses
+  `git pull` instead.
+
 ## 1.0.0
 
 First full app.

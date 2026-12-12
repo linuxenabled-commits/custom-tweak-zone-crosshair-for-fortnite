@@ -145,7 +145,8 @@ MSS = getattr(mss, "MSS", mss.mss)  # new name in mss 10+, same object
 
 # ---------------------------------------------------------- app settings ---
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+DEFAULT_REPO = "linuxenabled-commits/custom-tweak-zone-crosshair-for-fortnite"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
 STATUS_PATH = os.path.join(APP_DIR, "status.json")
@@ -190,7 +191,7 @@ DEFAULTS = {
     },
     "display": {"show_fps": False, "toasts": True, "debug_log": True},
     "game": {"only_when_focused": True, "autostart_with_game": False},
-    "updates": {"check_on_start": False, "repo": ""},
+    "updates": {"remind": True, "repo": DEFAULT_REPO},
     "app": {"start_with_windows": False},
     "calibration": {},
     "memory": {"last_kind": ""},
@@ -250,6 +251,9 @@ def sanitize(d):
     t["fps_cap"] = int(_num(t["fps_cap"], 0, 360, 0))
     for k in ("use_stick", "fast_recheck", "idle_throttle"):
         t[k] = bool(t[k])
+    u = d["updates"]
+    u["remind"] = bool(u.get("remind", True))
+    u["repo"] = str(u.get("repo") or DEFAULT_REPO).strip()[:100]
     if not isinstance(d.get("user_presets"), dict):
         d["user_presets"] = {}
     d["user_presets"] = {str(k)[:24]: sanitize_style(v)

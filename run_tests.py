@@ -178,6 +178,39 @@ def main():
     report("version compare", app.newer("v1.2.0", "1.1.9") and not app.newer("1.0.0", "1.0.0")
            and app.newer("2.0", "1.9.9"))
 
+    import io, tempfile, zipfile, urllib.request            # noqa: E402,E401
+    cfgd = ro.sanitize(ro._merge(ro.DEFAULTS, {"updates": {"repo": "", "remind": 0}}))
+    report("update settings default and clamp",
+           cfgd["updates"]["repo"] == ro.DEFAULT_REPO and cfgd["updates"]["remind"] is False
+           and ro.DEFAULTS["updates"]["remind"] is True)
+    root = tempfile.mkdtemp()
+    report("update zip paths are safe",
+           app._safe_target(root, "x/a.py") == os.path.join(os.path.abspath(root), "a.py")
+           and app._safe_target(root, "x/../evil.py") is None
+           and app._safe_target(root, "x/C:/evil.py") is None
+           and app._safe_target(root, "x/.git/config") is None
+           and app._safe_target(root, "x") is None)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("repo-v9/reticle_overlay.py", "# new")
+        z.writestr("repo-v9/sub/b.txt", "b")
+        z.writestr("repo-v9/../../escape.txt", "no")
+    real = urllib.request.urlopen
+    class _R(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    urllib.request.urlopen = lambda req, timeout=0: _R(buf.getvalue())
+    try:
+        ok, msg = app.install_update("https://api.github.com/repos/o/n/zipball/v9", root)
+    finally:
+        urllib.request.urlopen = real
+    report("update installs from a release zip",
+           ok and open(os.path.join(root, "reticle_overlay.py")).read() == "# new"
+           and os.path.exists(os.path.join(root, "sub", "b.txt"))
+           and not os.path.exists(os.path.join(os.path.dirname(root), "escape.txt")), msg)
+    report("update refuses a foreign download address",
+           not app.install_update("https://evil.example/x.zip", tempfile.mkdtemp())[0])
+
     fails = [r for r in RESULTS if not r[1]]
     print()
     print(f"{len(RESULTS) - len(fails)} of {len(RESULTS)} checks passed "

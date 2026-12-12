@@ -12,8 +12,10 @@ api.github.com, no personal data, off by default).
 """
 
 import ctypes
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -726,13 +728,73 @@ def check_updates(repo, timeout=6):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.load(r)
-        return (data.get("tag_name", ""), data.get("html_url", "")), None
+        return (data.get("tag_name", ""), data.get("html_url", ""),
+                data.get("zipball_url", "")), None
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None, "No release found (is the repository public, with a release?)."
         return None, f"GitHub answered {exc.code}."
     except Exception as exc:
         return None, f"Could not reach GitHub ({type(exc).__name__})."
+
+
+def _safe_target(root, name):
+    """Map a zip entry to a path inside root, or None if it is unsafe."""
+    parts = name.replace("\\", "/").split("/")[1:]          # drop the top folder
+    if not parts or any(p in ("", ".", "..") or ":" in p for p in parts):
+        return None
+    if parts[0] == ".git":
+        return None
+    dest = os.path.abspath(os.path.join(root, *parts))
+    return dest if dest.startswith(os.path.abspath(root) + os.sep) else None
+
+
+def install_update(zip_url, root=None):
+    """Update the app in place. Returns (ok, message).
+
+    A git checkout is updated with `git pull`; otherwise the release zip is
+    downloaded from GitHub and its files are copied over the app folder.
+    Settings, logs and reports are not in the zip, so they are never touched.
+    """
+    root = root or APP_DIR
+    if os.path.isdir(os.path.join(root, ".git")) and shutil.which("git"):
+        try:
+            r = subprocess.run(["git", "-C", root, "pull", "--ff-only"],
+                               capture_output=True, text=True, timeout=90,
+                               creationflags=NO_WINDOW)
+            if r.returncode == 0:
+                return True, "Updated with git."
+            return False, "git pull failed: " + (r.stderr or r.stdout).strip()[:160]
+        except Exception as exc:
+            return False, f"git pull failed ({type(exc).__name__})."
+    if not zip_url.startswith("https://api.github.com/"):
+        return False, "The release has no download address."
+    try:
+        req = urllib.request.Request(zip_url, headers={
+            "User-Agent": "ReticleOverlay-update-check"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            blob = r.read(120 * 1024 * 1024 + 1)
+        if len(blob) > 120 * 1024 * 1024:
+            return False, "The download is too big."
+        zf = zipfile.ZipFile(io.BytesIO(blob))
+        todo = []
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            dest = _safe_target(root, info.filename)
+            if dest:
+                todo.append((info, dest))
+        if not any(os.path.basename(d) == "reticle_overlay.py" for _, d in todo):
+            return False, "The download does not look like this app."
+        for info, dest in todo:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            tmp = dest + ".new"
+            with zf.open(info) as src, open(tmp, "wb") as out:
+                shutil.copyfileobj(src, out)
+            os.replace(tmp, dest)
+        return True, f"Installed {len(todo)} files."
+    except Exception as exc:
+        return False, f"Update failed ({type(exc).__name__})."
 
 
 def make_report(cfg):
@@ -850,9 +912,8 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(200, self.poll)
         self.after(30, self.ticker)
-        if self.cfg.data["updates"]["check_on_start"] and \
-                self.cfg.data["updates"]["repo"]:
-            self.after(1500, self.do_update_check)
+        if self.cfg.data["updates"]["remind"] and not shots:
+            self.after(2500, lambda: self.do_update_check(auto=True))
         if shots:
             self.after(900, lambda: self.take_shots(shots))
 
@@ -1686,8 +1747,8 @@ class App(tk.Tk):
         tk.Frame(b, bg=T["card"], height=sc(8)).pack()
 
         c = card(wrap, "Updates",
-                 "Checking asks api.github.com for the newest release. It sends no personal data. "
-                 "It is off until you press the button or turn the automatic check on.")
+                 "Each launch the app asks api.github.com for the newest release (no personal "
+                 "data is sent). If there is one, it asks before it updates anything.")
         c.pack(fill="x")
         u = self.cfg.data["updates"]
         rr = tk.Frame(c, bg=T["card"])
@@ -1704,13 +1765,13 @@ class App(tk.Tk):
         self.repo.bind("<FocusOut>", lambda e: self.cset(("updates", "repo"), self.repo.get().strip()))
         self.repo.bind("<Return>", lambda e: self.cset(("updates", "repo"), self.repo.get().strip()))
         Button(rr, "Check now", self.do_update_check, kind="ghost", h=34).pack(side="left")
-        self.upd_lbl = tk.Label(c, text="Example: yourname/reticle-overlay", bg=T["card"],
+        self.upd_lbl = tk.Label(c, text=f"You have v{VERSION}.", bg=T["card"],
                                 fg=T["muted"], font=F(12), justify="left")
         self.upd_lbl.pack(anchor="w", padx=sc(18), pady=(sc(2), sc(4)))
         self.upd_btn = Button(c, "Open release page", self.open_release, kind="ghost", h=32, size=12)
-        row(c, "Check when the app starts", None,
-            lambda p: Toggle(p, u["check_on_start"],
-                             lambda v: self.cset(("updates", "check_on_start"), v)))
+        self.remind_toggle = row(c, "Remind me about updates on launch", None,
+            lambda p: Toggle(p, u["remind"],
+                             lambda v: self.cset(("updates", "remind"), v)))
         tk.Frame(c, bg=T["card"], height=sc(8)).pack()
 
         e = card(wrap, "About")
@@ -1752,37 +1813,125 @@ class App(tk.Tk):
         ok = app_shortcut(desktop_folder())
         self.snack("Desktop shortcut created" if ok else "Could not create the shortcut")
 
-    def do_update_check(self):
-        repo = self.cfg.data["updates"]["repo"].strip()
-        if hasattr(self, "repo") and self.repo.winfo_exists():
-            repo = self.repo.get().strip()
+    def do_update_check(self, auto=False):
+        repo = self.cfg.data["updates"]["repo"].strip() or eng.DEFAULT_REPO
+        if not auto and hasattr(self, "repo") and self.repo.winfo_exists():
+            repo = self.repo.get().strip() or eng.DEFAULT_REPO
             self.cset(("updates", "repo"), repo)
 
         def work():
             res, err = check_updates(repo)
-            self.after(0, lambda: self._update_done(res, err))
+            self.after(0, lambda: self._update_done(res, err, auto))
         threading.Thread(target=work, daemon=True).start()
-        self.snack("Checking for updates...")
+        if not auto:
+            self.snack("Checking for updates...")
 
-    def _update_done(self, res, err):
+    def _update_done(self, res, err, auto=False):
+        self.update_info = None
         if err:
             msg = err
         else:
-            tag, url = res
+            tag, url, zurl = res
             if newer(tag, VERSION):
                 msg = f"New version {tag} is available (you have v{VERSION})."
-                self.update_info = (tag, url)
+                self.update_info = (tag, url, zurl)
             else:
                 msg = f"You are up to date (v{VERSION}, latest {tag})."
-                self.update_info = None
         if hasattr(self, "upd_lbl") and self.upd_lbl.winfo_exists():
-            self.upd_lbl.config(text=msg + ("\nUpdate with: git pull   (in the app folder)"
-                                            if self.update_info else ""),
-                                fg=T["accent"] if self.update_info else T["muted"])
+            self.upd_lbl.config(text=msg, fg=T["accent"] if self.update_info else T["muted"])
             if self.update_info and not self.upd_btn.winfo_ismapped():
                 self.upd_btn.pack(anchor="w", padx=sc(18), pady=(0, sc(8)),
                                   before=self.upd_lbl.master.winfo_children()[-1])
-        self.snack(msg)
+        if self.update_info:
+            self.ask_update()
+        elif not auto:
+            self.snack(msg)
+
+    def ask_update(self):
+        """Dark dialog: Update now / Not now / Don't remind me."""
+        if getattr(self, "upd_dlg", None) and self.upd_dlg.winfo_exists():
+            return
+        tag, url, zurl = self.update_info
+        d = self.upd_dlg = tk.Toplevel(self)
+        d.title("Update available")
+        d.configure(bg=T["card"])
+        d.resizable(False, False)
+        d.transient(self)
+        tk.Label(d, text="Update available", bg=T["card"], fg=T["text"],
+                 font=F(18, True)).pack(anchor="w", padx=sc(24), pady=(sc(22), sc(4)))
+        tk.Label(d, text=f"Version {tag} is ready. You have v{VERSION}.\n"
+                         "Update now? The app will restart.",
+                 bg=T["card"], fg=T["muted"], font=F(13), justify="left"
+                 ).pack(anchor="w", padx=sc(24), pady=(0, sc(16)))
+        self.upd_status = tk.Label(d, text="", bg=T["card"], fg=T["accent"], font=F(12))
+        self.upd_status.pack(anchor="w", padx=sc(24))
+        bar = tk.Frame(d, bg=T["card"])
+        bar.pack(anchor="w", padx=sc(24), pady=(sc(8), sc(22)))
+        self.upd_btns = [
+            Button(bar, "Update now", self.start_update, h=38),
+            Button(bar, "Not now", self.close_update_dlg, kind="ghost", h=38),
+            Button(bar, "Don't remind me again", self.never_remind, kind="ghost", h=38)]
+        for i, b in enumerate(self.upd_btns):
+            b.pack(side="left", padx=(0 if i == 0 else sc(10), 0))
+        d.protocol("WM_DELETE_WINDOW", self.close_update_dlg)
+        d.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - d.winfo_width()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - d.winfo_height()) // 3
+        d.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        try:
+            hwnd = ctypes.windll.user32.GetParent(d.winfo_id())
+            v = ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(v), 4)
+        except Exception:
+            pass
+        d.grab_set()
+        d.focus_set()
+
+    def close_update_dlg(self):
+        if getattr(self, "upd_busy", False):
+            return
+        if getattr(self, "upd_dlg", None) and self.upd_dlg.winfo_exists():
+            self.upd_dlg.destroy()
+
+    def never_remind(self):
+        self.cset(("updates", "remind"), False)
+        if hasattr(self, "remind_toggle") and self.remind_toggle.winfo_exists():
+            self.remind_toggle.set(False)
+        self.close_update_dlg()
+        self.snack("OK. Turn reminders back on in Settings > Updates.", 3500)
+
+    def start_update(self):
+        if getattr(self, "upd_busy", False):
+            return
+        self.upd_busy = True
+        for b in self.upd_btns:
+            b.set_enabled(False)
+        self.upd_status.config(text="Updating. Please wait...", fg=T["accent"])
+        zurl = self.update_info[2]
+
+        def work():
+            if self.running():
+                self.after(0, self.stop_engine)
+                time.sleep(2.0)
+            ok, msg = install_update(zurl)
+            self.after(0, lambda: self._update_installed(ok, msg))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_installed(self, ok, msg):
+        self.upd_busy = False
+        if not ok:
+            self.upd_status.config(text=msg, fg=T["bad"])
+            return
+        self.upd_status.config(text="Done. Restarting...", fg=T["accent"])
+        self.update_idletasks()
+        try:
+            subprocess.Popen([python_exe(windowless=True),
+                              os.path.join(APP_DIR, "ReticleApp.pyw")],
+                             cwd=APP_DIR, creationflags=NO_WINDOW)
+        except Exception as exc:
+            messagebox.showerror("Reticle Overlay",
+                                 f"Updated, but could not restart: {exc}\nOpen the app again.")
+        self.on_close()
 
     def open_release(self):
         if self.update_info:
