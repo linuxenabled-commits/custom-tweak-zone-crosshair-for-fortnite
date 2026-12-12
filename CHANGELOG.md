@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.0
+
+Smoother
+- Motion smoothness (Tracking): the crosshair glides between detections while the stick moves
+  (Off / Smooth / Extra). Tests: step jitter 2.9 px -> 0.35 px at 300 px/s, same lag.
+- Pages slide in and out together, and pages are built in the background so clicks are instant.
+
+Controller
+- New Controller page: live button checker (sticks, triggers, fire), PlayStation / Xbox detection.
+- Fire button: RT on Xbox pads, R2 on PlayStation pads (or teach it with "Learn my fire button").
+  Turning on "Grow when you fire" shows which trigger is read and how to test it.
+- Stick sync and the pad shortcut moved here from Tools and Settings.
+
+New look
+- Intro animation ("made by linuxenabled"), "Welcome" for new users and "Welcome back" after
+  updates or returns (with your GitHub name when signed in).
+- New welcome guide with a side panel, steps and animated changes.
+- Crosshair page has tabs: Design, Looks, Per reticle. New Community page.
+- Optional GitHub sign-in (name in the sidebar, ties contributions to you). Everything works
+  without it.
+
 ## 1.3.0
 
 - Crosshair page: "Drag to edit". Grab round handles to change size, gap, thickness and dot.

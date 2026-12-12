@@ -33,7 +33,9 @@ No app? Run `start_overlay.bat`, or `python reticle_overlay.py --verbose --log`.
 |------|--------------|
 | Home | Start / stop, live fps, detect time, tracking quality, stick sync |
 | Crosshair | Live preview, 15 looks, 10 shapes, size, thickness, gap, dot, outline (also automatic on bright scenes), grow when firing, colour, opacity, your own looks, share looks as codes, a look per reticle type |
-| Tracking | Smoothing, latency lead, search zone, frame limit, fast re-check, rest when idle |
+| Controller | Button checker, fire button (RT / R2), stick calibration, pad shortcut |
+| Community | Optional GitHub sign-in, share look codes, contribute, report a bug |
+| Tracking | Motion smoothness, smoothing, latency lead, search zone, frame limit, fast re-check, rest when idle |
 | Tools | 15-second stick calibration, self-check, review misses, record 10 s, problem report, contribute reticle shots |
 | Settings | fps readout, messages, theme and accent colour, hotkeys, controller combo, tray icon, start with Fortnite / Windows, updates |
 
