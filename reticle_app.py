@@ -36,6 +36,7 @@ ICON_PNG = os.path.join(APP_DIR, "assets", "reticle.png")
 ICON_ICO = os.path.join(APP_DIR, "assets", "reticle.ico")
 VERSION = eng.VERSION
 NO_WINDOW = 0x08000000
+LOGS_DIR = os.path.join(eng.APP_DIR, "logs")
 
 # ------------------------------------------------------------------ theme ---
 T = dict(bg="#0D1117", side="#0A0D12", card="#151B23", card2="#1B232D",
@@ -787,6 +788,52 @@ def _safe_target(root, name):
     return dest if dest.startswith(os.path.abspath(root) + os.sep) else None
 
 
+def list_backups(root=None):
+    base = os.path.join(root or APP_DIR, "backups")
+    try:
+        return sorted(d for d in os.listdir(base)
+                      if os.path.isdir(os.path.join(base, d)))
+    except OSError:
+        return []
+
+
+def make_backup(todo, root):
+    """Copy the files an update will replace into backups/<version>-<time>."""
+    name = f"v{VERSION}-{time.strftime('%Y%m%d-%H%M%S')}"
+    base = os.path.join(root, "backups")
+    for _info, dest in todo:
+        if os.path.isfile(dest):
+            rel = os.path.relpath(dest, root)
+            tgt = os.path.join(base, name, rel)
+            os.makedirs(os.path.dirname(tgt), exist_ok=True)
+            shutil.copy2(dest, tgt)
+    for old in list_backups(root)[:-3]:                  # keep the newest 3
+        shutil.rmtree(os.path.join(base, old), ignore_errors=True)
+    return name
+
+
+def restore_backup(root=None):
+    """Put the newest backup back. Returns (ok, message)."""
+    root = root or APP_DIR
+    names = list_backups(root)
+    if not names:
+        return False, "There is no backup yet."
+    src = os.path.join(root, "backups", names[-1])
+    n = 0
+    try:
+        for dirpath, _dirs, files in os.walk(src):
+            for fn in files:
+                full = os.path.join(dirpath, fn)
+                dest = os.path.join(root, os.path.relpath(full, src))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copy2(full, dest)
+                n += 1
+    except OSError as exc:
+        return False, f"Could not restore ({type(exc).__name__})."
+    shutil.rmtree(src, ignore_errors=True)
+    return True, f"Restored {names[-1]} ({n} files)."
+
+
 def install_update(zip_url, root=None):
     """Update the app in place. Returns (ok, message).
 
@@ -824,6 +871,10 @@ def install_update(zip_url, root=None):
                 todo.append((info, dest))
         if not any(os.path.basename(d) == "reticle_overlay.py" for _, d in todo):
             return False, "The download does not look like this app."
+        try:
+            make_backup(todo, root)
+        except OSError as exc:
+            return False, f"Could not make a backup first ({type(exc).__name__})."
         for info, dest in todo:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             tmp = dest + ".new"
@@ -896,6 +947,7 @@ class App(tk.Tk):
         self.dark_titlebar()
 
         self.proc = None
+        self.expect_exit = True
         self.status = None
         self.page_name = None
         self.pages = {}
@@ -1096,6 +1148,7 @@ class App(tk.Tk):
     def start_engine(self, extra=()):
         if self.running():
             return
+        self.expect_exit = False
         args = [python_exe(), ENGINE, "--status"]
         if self.cfg.data["display"]["debug_log"]:
             args.append("--log")
@@ -1108,7 +1161,24 @@ class App(tk.Tk):
         except Exception as exc:
             messagebox.showerror("Reticle Overlay", f"Could not start: {exc}")
 
+    def engine_crashed(self, code):
+        """The overlay died by itself: note it, then start it again (3 tries)."""
+        now = time.time()
+        self.crashes = [t for t in getattr(self, "crashes", []) if now - t < 180] + [now]
+        try:
+            os.makedirs(LOGS_DIR, exist_ok=True)
+            with open(os.path.join(LOGS_DIR, "crashes.txt"), "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} exit code {code}\n")
+        except Exception:
+            pass
+        if len(self.crashes) <= 3:
+            self.snack(f"The overlay stopped by itself. Restarting ({len(self.crashes)}/3).", 3500)
+            self.after(800, self.start_engine)
+        else:
+            self.snack("The overlay keeps stopping. Make a report in Tools.", 6000)
+
     def stop_engine(self, then_start=False):
+        self.expect_exit = True
         try:
             with open(eng.STOP_PATH, "w") as f:
                 f.write("stop")
@@ -1145,6 +1215,8 @@ class App(tk.Tk):
                 self.proc = None
                 if code == 3:
                     self.snack("The overlay is already running")
+                elif code not in (0, 3) and not self.expect_exit:
+                    self.engine_crashed(code)
             if self.stopping_since is not None:
                 if not self.running():
                     self.stopping_since = None
@@ -1908,6 +1980,10 @@ class App(tk.Tk):
         self.upd_lbl = tk.Label(c, text=f"You have v{VERSION}.", bg=T["card"],
                                 fg=T["muted"], font=F(12), justify="left")
         self.upd_lbl.pack(anchor="w", padx=sc(18), pady=(sc(2), sc(4)))
+        self.rb_btn = Button(c, "Go back to the previous version", self.rollback,
+                             kind="ghost", h=32, size=12)
+        if list_backups():
+            self.rb_btn.pack(anchor="w", padx=sc(18), pady=(0, sc(6)))
         self.upd_btn = Button(c, "Open release page", self.open_release, kind="ghost", h=32, size=12)
         self.remind_toggle = row(c, "Remind me about updates on launch", None,
             lambda p: Toggle(p, u["remind"],
@@ -2097,6 +2173,20 @@ class App(tk.Tk):
             messagebox.showerror("Reticle Overlay",
                                  f"Updated, but could not restart: {exc}\nOpen the app again.")
         self.on_close()
+
+    def rollback(self):
+        if not messagebox.askyesno("Reticle Overlay",
+                                   "Go back to the version before the last update?\n"
+                                   "The app will restart."):
+            return
+        if self.running():
+            self.stop_engine()
+            time.sleep(1.5)
+        ok, msg = restore_backup()
+        if ok:
+            self.relaunch()
+        else:
+            self.snack(msg)
 
     def open_release(self):
         if self.update_info:

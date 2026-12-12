@@ -81,8 +81,10 @@ def main():
     update = "--update-baseline" in sys.argv
     t0 = time.time()
 
-    code, out = run(["reticle_overlay.py", "--selftest"])
-    report("engine selftest", code == 0, "" if code == 0 else out[-300:])
+    offline = "--offline" in sys.argv        # no screen / game: used by GitHub Actions
+    if not offline:
+        code, out = run(["reticle_overlay.py", "--selftest"])
+        report("engine selftest", code == 0, "" if code == 0 else out[-300:])
     code, out = run(["check_detect.py"])
     report("check_detect (3 real screenshots)", code == 0)
 
@@ -120,9 +122,11 @@ def main():
         report("test shots", True, "folder is empty, skipped")
 
     # speed
-    code, out = run(["bench_steady.py"])
+    code, out = ("", "") if offline else run(["bench_steady.py"])
     m = re.search(r"mean\s+([\d.]+)\s+ms", out)
-    if m:
+    if offline:
+        pass
+    elif m:
         mean = float(m.group(1))
         report("locked detect speed", mean < 25.0, f"mean {mean:.1f} ms")
     else:
@@ -208,6 +212,19 @@ def main():
            ok and open(os.path.join(root, "reticle_overlay.py")).read() == "# new"
            and os.path.exists(os.path.join(root, "sub", "b.txt"))
            and not os.path.exists(os.path.join(os.path.dirname(root), "escape.txt")), msg)
+    root2 = tempfile.mkdtemp()
+    with open(os.path.join(root2, "reticle_overlay.py"), "w") as f:
+        f.write("# old")
+    urllib.request.urlopen = lambda req, timeout=0: _R(buf.getvalue())
+    try:
+        ok2, _m = app.install_update("https://api.github.com/repos/o/n/zipball/v9", root2)
+    finally:
+        urllib.request.urlopen = real
+    new_txt = open(os.path.join(root2, "reticle_overlay.py")).read()
+    rok, _rm = app.restore_backup(root2)
+    report("update keeps a backup and rolls back",
+           ok2 and new_txt == "# new" and rok
+           and open(os.path.join(root2, "reticle_overlay.py")).read() == "# old")
     report("update refuses a foreign download address",
            not app.install_update("https://evil.example/x.zip", tempfile.mkdtemp())[0])
 

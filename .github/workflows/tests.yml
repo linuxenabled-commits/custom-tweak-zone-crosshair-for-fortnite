@@ -1,0 +1,16 @@
+name: tests
+on:
+  push:
+  pull_request:
+jobs:
+  checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pillow
+      - run: python -c "import ast,sys; [ast.parse(open(f,encoding='utf-8').read()) for f in ('reticle_overlay.py','reticle_app.py','run_tests.py')]"
+      - name: Offline checks (no screen needed)
+        run: python run_tests.py --offline
