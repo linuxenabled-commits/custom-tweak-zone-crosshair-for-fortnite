@@ -17,6 +17,7 @@ import glob
 import ctypes
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -437,19 +438,45 @@ class ScrollFrame(tk.Frame):
         self.cv.bind("<Enter>", lambda e: self.cv.bind_all(
             "<MouseWheel>", self._wheel))
         self.cv.bind("<Leave>", lambda e: self.cv.unbind_all("<MouseWheel>"))
-        self.y = 0.0
-        self.an = Anim(self.cv)
+        self.target = None
+        self.cur = 0.0
+        self.last_t = 0.0
+        self.running = False
+
+    def _limits(self):
+        h_in = self.inner.winfo_reqheight()
+        h_cv = max(1, self.cv.winfo_height())
+        return h_in, h_cv, max(0, h_in - h_cv)
 
     def _wheel(self, e):
-        h_in = self.inner.winfo_reqheight()
-        h_cv = self.cv.winfo_height()
-        if h_in <= h_cv:
+        h_in, h_cv, top_max = self._limits()
+        if top_max <= 0:
             return
-        top = self.cv.canvasy(0)
-        goal = max(0, min(h_in - h_cv, top - e.delta * 0.9))
-        y0 = top
-        self.an.run(160, lambda t: self.cv.yview_moveto(
-            (y0 + (goal - y0) * t) / h_in))
+        if not self.running or self.target is None:
+            self.cur = float(self.cv.canvasy(0))
+            self.target = self.cur
+        self.target = max(0.0, min(float(top_max), self.target - e.delta * 1.15))
+        if not self.running:
+            self.running = True
+            self.last_t = time.perf_counter()
+            self._step()
+
+    def _step(self):
+        try:
+            h_in, h_cv, top_max = self._limits()
+            now = time.perf_counter()
+            dt = min(0.05, now - self.last_t)
+            self.last_t = now
+            k = 1.0 - math.exp(-dt / 0.075)            # about 75 ms to cover most of the way
+            self.cur += (self.target - self.cur) * k
+            if abs(self.target - self.cur) < 0.4:
+                self.cur = self.target
+                self.running = False
+            self.cv.yview_moveto(self.cur / max(1, h_in))
+            if self.running:
+                self.cv.after(8, self._step)
+        except tk.TclError:
+            self.running = False
 
 
 def card(parent, title=None, sub=None):
@@ -2959,13 +2986,19 @@ class App(tk.Tk):
             self.calib_lbl.config(text="Not calibrated yet (it also learns by itself while you play).")
 
     def run_calibration(self):
+        """Hide the app, show Fortnite, and guide the 15 s test from a small window."""
+        if getattr(self, "calib_win", None) is not None:
+            return
+        if self.padobj is None or getattr(self, "pad_kind", "none") == "none":
+            self.pad_rescan(first=True)
         if self.running():
             self.resume_after_calib = True
             self.stop_engine()
             self.after(400, self._calib_when_stopped)
         else:
+            self.proc = None
             self.start_engine(["--calibrate-stick", "15"])
-            self.snack("Calibration started: follow the message on screen")
+        self.calib_open()
 
     def _calib_when_stopped(self):
         if self.running():
@@ -2974,7 +3007,118 @@ class App(tk.Tk):
         self.resume_after_calib = True
         self.proc = None
         self.start_engine(["--calibrate-stick", "15"])
-        self.snack("Calibration started: follow the message on screen")
+
+    def calib_open(self):
+        self.calib_t0 = time.time()
+        self.calib_seen = None
+        w = tk.Toplevel(self)
+        self.calib_win = w
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.configure(bg=T["accent"])
+        W, H = sc(440), sc(250)
+        w.geometry(f"{W}x{H}+{(self.winfo_screenwidth() - W) // 2}+{sc(40)}")
+        box = tk.Frame(w, bg=T["card"])
+        box.pack(fill="both", expand=True, padx=sc(2), pady=sc(2))
+        tk.Label(box, text="Stick calibration", bg=T["card"], fg=T["text"],
+                 font=F(18, True)).pack(anchor="w", padx=sc(18), pady=(sc(14), sc(2)))
+        self.calib_msg = tk.Label(box, text="Getting ready...", bg=T["card"], fg=T["accent"],
+                                  font=F(14, True), justify="left", wraplength=sc(400))
+        self.calib_msg.pack(anchor="w", padx=sc(18))
+        tk.Label(box, text="1. Keep the game reticle on screen.\n2. Push the RIGHT stick slowly in "
+                           "every direction.\n3. Do some full pushes too.\nDon't shoot or build.",
+                 bg=T["card"], fg=T["muted"], font=F(12), justify="left").pack(
+            anchor="w", padx=sc(18), pady=(sc(8), sc(6)))
+        self.calib_bar = tk.Canvas(box, width=sc(400), height=sc(12), bg=T["card2"],
+                                   highlightthickness=0)
+        self.calib_bar.pack(padx=sc(18), pady=(sc(4), sc(6)))
+        Button(box, "Cancel", lambda: self.calib_close("Calibration cancelled", cancel=True),
+               kind="ghost", h=30).pack(anchor="e", padx=sc(18))
+        # do not take the keyboard focus away from the game
+        try:
+            w.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(w.winfo_id()) or w.winfo_id()
+            style = ctypes.windll.user32.GetWindowLongW(hwnd, -20)
+            ctypes.windll.user32.SetWindowLongW(hwnd, -20, style | 0x08000000 | 0x80)
+        except Exception:
+            pass
+        self.iconify()
+        self.after(250, self.focus_game)
+        self.calib_tick()
+
+    def focus_game(self):
+        """Bring the Fortnite window to the front (if it can be found)."""
+        user32 = ctypes.windll.user32
+        found = []
+        EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def cb(hwnd, _l):
+            if user32.IsWindowVisible(hwnd):
+                n = user32.GetWindowTextLengthW(hwnd)
+                if n:
+                    buf = ctypes.create_unicode_buffer(n + 1)
+                    user32.GetWindowTextW(hwnd, buf, n + 1)
+                    if buf.value.strip().lower() == "fortnite":
+                        found.append(hwnd)
+            return True
+        try:
+            user32.EnumWindows(EnumProc(cb), 0)
+            if found:
+                user32.ShowWindow(found[0], 9)
+                user32.SetForegroundWindow(found[0])
+        except Exception:
+            pass
+        if not found:
+            self.calib_msg.config(text="Open Fortnite (windowed or borderless) and stay in the match.")
+
+    def calib_tick(self):
+        w = getattr(self, "calib_win", None)
+        if w is None:
+            return
+        try:
+            st = (self.status or {}).get("status")
+            el = time.time() - self.calib_t0
+            if st == "calibrating" and self.calib_seen is None:
+                self.calib_seen = time.time()
+            if self.calib_seen is not None:
+                spent = time.time() - self.calib_seen
+                k = min(1.0, spent / 19.0)
+                if spent < 4:
+                    self.calib_msg.config(text=f"Get ready... starting in {int(4 - spent) + 1}")
+                else:
+                    self.calib_msg.config(text=f"Move the right stick now: {max(0, int(19 - spent))} s left")
+                self.calib_bar.delete("all")
+                self.calib_bar.create_rectangle(0, 0, sc(400) * k, sc(12), fill=T["accent"], outline="")
+            if self.calib_seen is not None and st != "calibrating" and time.time() - self.calib_seen > 17:
+                self.calib_finish()
+                return
+            if self.calib_seen is None and el > 25:
+                self.calib_close("Calibration did not start. Is Fortnite open with the reticle on?", cancel=True)
+                return
+        except tk.TclError:
+            return
+        self.after(150, self.calib_tick)
+
+    def calib_finish(self):
+        self.after(900, lambda: self.cfg.reload_if_changed())
+        ok = bool(self.cfg.data["calibration"].get("gain_x"))
+        self.calib_close("Calibration finished. Open Controller to see the result.")
+
+    def calib_close(self, msg, cancel=False):
+        w = getattr(self, "calib_win", None)
+        self.calib_win = None
+        if cancel and self.running():
+            self.stop_engine()
+        if w is not None:
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+        self.deiconify()
+        self.lift()
+        self.after(1200, lambda: (self.cfg.reload_if_changed(), self.refresh_calib()
+                                  if hasattr(self, "calib_lbl") and self.calib_lbl.winfo_exists() else None))
+        self.snack(msg, 4500)
 
     def clear_calibration(self):
         self.cfg.data["calibration"] = {}
@@ -3685,7 +3829,9 @@ class App(tk.Tk):
         fire = self.fire_pressed(raw)
         names = ("LT", "RT") if raw["kind"] == "xinput" else ("L2", "R2")
         vals = ((raw["lt"] / 255.0, names[0]), (raw["rt"] / 255.0, names[1])) \
-            if raw["kind"] == "xinput" else ((0.0, names[0]), (1.0 if fire else 0.0, names[1]))
+            if raw["kind"] == "xinput" else (
+                (1.0 if raw["buttons"] & (1 << 6) else 0.0, names[0]),
+                (1.0 if fire else 0.0, names[1]))
         for i, (v, lab) in enumerate(vals):
             x0 = sc(380) + i * sc(70)
             cv.create_rectangle(x0, sc(20), x0 + sc(40), sc(120), outline=T["line"])

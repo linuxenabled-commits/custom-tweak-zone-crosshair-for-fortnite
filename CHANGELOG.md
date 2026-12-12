@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.3
+
+- Smoother mouse-wheel scrolling in all menus (it eases to the new place instead of jumping).
+- Controller checker: on PlayStation pads L2 (button 7) now lights up too; R2 is button 8.
+- Calibrate stick now hides the app, brings Fortnite to the front and shows a small guide window with a countdown and a Cancel button. The app comes back when it is done.
+
 ## 1.5.2
 
 - Colors: 24 ready-made colors and a Color wheel (hue, saturation, brightness) that applies live.
