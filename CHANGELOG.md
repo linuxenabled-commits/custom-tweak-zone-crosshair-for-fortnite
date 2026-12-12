@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.5.0
+
+Crosshair
+- Use your own PNG as the crosshair (Crosshair > Quick tools). Confidence ring: green when the tool is sure, red when it is guessing.
+- Undo / redo (Ctrl+Z / Ctrl+Y) and Compare before / after.
+- Gallery of looks and a Look of the week (Community). Save friends' look codes. New look every day (optional).
+
+Controller
+- Per-pad fire button profiles. Rumble test (Xbox pads). Dead zone test. Stick trail and dead-zone ring in the button checker.
+- Tweak Zone helper: save (Tweak Zone %, reach) points, see a graph, estimate the % for a reach you want.
+- The overlay now says when the controller disconnects or comes back, and reconnects by itself.
+
+Tracking
+- F9 now forces a full re-search ("re-lock"). Auto smoothing (optional). If the screen size changes the overlay restarts itself.
+
+App
+- Ctrl+K command palette, Ctrl+1..7 for pages, mini status panel, tray menu lists looks, remembers window size and place.
+- Smaller window, Larger text and High contrast options. A look code on the clipboard is noticed when you come back to the app.
+- Your time: hours today, this week and a day streak (stored on this PC only).
+- If the overlay keeps crashing the app offers a prefilled bug report (you press Submit yourself).
+
+Project
+- demo.gif in the README, a wiki folder (docs/wiki), issue templates, a release workflow that writes notes and SHA-256 checksums, notes on signing (docs/SIGNING.md) and an experimental installer script (installer/).
+
 ## 1.4.0
 
 Smoother

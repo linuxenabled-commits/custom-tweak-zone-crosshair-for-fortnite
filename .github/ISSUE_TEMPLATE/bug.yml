@@ -1,0 +1,19 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes: {label: What happened?, description: What did you see, and what did you expect?}
+    validations: {required: true}
+  - type: input
+    id: ver
+    attributes: {label: App version, placeholder: "1.5.0"}
+  - type: dropdown
+    id: pad
+    attributes:
+      label: Controller
+      options: [Xbox-type, PlayStation-type, Mouse and keyboard, Other]
+  - type: textarea
+    id: more
+    attributes: {label: Anything else?, description: "Tools > Make report creates a zip you can attach."}

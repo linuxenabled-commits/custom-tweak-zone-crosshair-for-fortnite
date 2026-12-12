@@ -1,0 +1,29 @@
+name: Release notes and checksums
+# When a version tag (v1.2.3) is pushed this builds a zip of the app, writes its SHA-256 and
+# creates the release with the notes from CHANGELOG.md. Nothing here needs secrets.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Notes from the changelog
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '$0 ~ "^## "v"$" {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md" > notes.md
+      - name: Zip and checksum
+        run: |
+          zip -r reticle-overlay-${GITHUB_REF_NAME}.zip . -x ".git/*" "_tmp/*" "snaps*" "*.pyc" "__pycache__/*"
+          sha256sum reticle-overlay-${GITHUB_REF_NAME}.zip > SHA256SUMS.txt
+      - name: Create the release if it is missing, else attach the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            && gh release upload "$GITHUB_REF_NAME" reticle-overlay-*.zip SHA256SUMS.txt --clobber \
+            || gh release create "$GITHUB_REF_NAME" reticle-overlay-*.zip SHA256SUMS.txt --title "$GITHUB_REF_NAME" --notes-file notes.md

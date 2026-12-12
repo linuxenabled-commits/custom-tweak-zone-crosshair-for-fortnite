@@ -1,5 +1,9 @@
 # Reticle Overlay
 
+![Tour of the app](docs/demo.gif)
+
+More help: [wiki pages](docs/wiki/Home.md), [changelog](CHANGELOG.md), [signing notes](docs/SIGNING.md).
+
 > **A note from the author:** this is just a vibe-coded project made for fun. I'll try to make
 > it better over time. If you have questions, open an issue on this repo (or use **Settings >
 > About > Report a bug** in the app) and I'll see it there.

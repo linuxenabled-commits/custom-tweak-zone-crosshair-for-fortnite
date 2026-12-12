@@ -12,6 +12,7 @@ api.github.com, no personal data, off by default).
 """
 
 import base64
+import collections
 import glob
 import ctypes
 import io
@@ -57,9 +58,17 @@ ACCENTS = ["#3DDC97", "#4C9AFF", "#FF7AC6", "#FFB020", "#B48CFF", "#FF5C5C"]
 SCALE = [1.0]
 
 
-def apply_theme(theme="dark", accent="#3DDC97"):
+TEXT_SCALE = [1.0]
+STATS_PATH = os.path.join(eng.APP_DIR, "stats.json")
+
+
+def apply_theme(theme="dark", accent="#3DDC97", contrast=False):
     T.clear()
     T.update(LIGHT if theme == "light" else DARK)
+    if contrast:
+        fg = "#FFFFFF" if theme != "light" else "#000000"
+        T["muted"] = mix(T["text"], T["bg"], 0.12) if "mix" in globals() else T["text"]
+        T["line"] = fg
     r, g, b = (int(accent[i:i + 2], 16) for i in (1, 3, 5))
     T["accent"] = accent
     T["accent_d"] = mix(accent, T["bg"], 0.55)
@@ -72,7 +81,7 @@ def sc(n):
 
 
 def F(size, bold=False):
-    return ("Segoe UI Semibold" if bold else "Segoe UI", -sc(size))
+    return ("Segoe UI Semibold" if bold else "Segoe UI", -sc(size * TEXT_SCALE[0]))
 
 
 def _rgb(h):
@@ -1046,11 +1055,30 @@ class App(tk.Tk):
         SCALE[0] = max(1.0, self.winfo_fpixels("1i") / 96.0)
         self.cfg = eng.Config()
         ap = self.cfg.data["app"]
-        apply_theme(ap["theme"], ap["accent"])
+        TEXT_SCALE[0] = 1.18 if ap.get("large_text") else 1.0
+        apply_theme(ap["theme"], ap["accent"], ap.get("high_contrast", False))
         self.title("Reticle Overlay")
         self.configure(bg=T["bg"])
-        self.geometry(f"{sc(1060)}x{sc(720)}")
-        self.minsize(sc(960), sc(640))
+        import re as _re
+        geo = ap.get("geometry", "")
+        if ap.get("compact"):
+            self.geometry(f"{sc(900)}x{sc(600)}")
+            self.minsize(sc(820), sc(540))
+        else:
+            m = _re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", geo)
+            if m and 700 <= int(m[1]) <= 4000 and 500 <= int(m[2]) <= 3000 \
+                    and 0 <= int(m[3]) < self.winfo_screenwidth() - 200 \
+                    and 0 <= int(m[4]) < self.winfo_screenheight() - 120:
+                self.geometry(geo)
+            else:
+                self.geometry(f"{sc(1060)}x{sc(720)}")
+            self.minsize(sc(960), sc(640))
+        self.undo, self.redo, self.undo_t, self.cmp_saved = [], [], 0.0, None
+        self.trail = collections.deque(maxlen=36)
+        self.mini = None
+        self.stat_t = time.time()
+        self.stat_flush = time.time()
+        self.stats = self.load_stats()
         try:
             self.iconphoto(True, tk.PhotoImage(file=ICON_PNG))
             self.iconbitmap(ICON_ICO)
@@ -1143,6 +1171,237 @@ class App(tk.Tk):
             return f"Welcome back{name}!", f"Updated to v{VERSION}."
         return f"Welcome back{name}!", "Good to see you."
 
+    def bind_keys(self):
+        names = ["home", "crosshair", "controller", "tracking", "tools", "community", "settings"]
+        for i, n in enumerate(names, 1):
+            self.bind_all(f"<Control-Key-{i}>", lambda e, n=n: self.show_page(n))
+        self.bind_all("<Control-k>", lambda e: self.open_palette())
+        self.bind_all("<Control-z>", lambda e: self.undo_style() if not self.in_entry() else None)
+        self.bind_all("<Control-y>", lambda e: self.redo_style() if not self.in_entry() else None)
+        self.bind("<FocusIn>", self.on_focus_in)
+
+    def in_entry(self):
+        return isinstance(self.focus_get(), (tk.Entry, tk.Text))
+
+    def on_focus_in(self, e):
+        if e.widget is not self or time.time() - getattr(self, "clip_t", 0) < 20:
+            return
+        self.clip_t = time.time()
+        try:
+            txt = self.clipboard_get().strip()
+        except tk.TclError:
+            return
+        if txt.startswith("RL1:") and txt != getattr(self, "clip_seen", "") and len(txt) < 4000:
+            self.clip_seen = txt
+            self.snack("A look code is on your clipboard. Community > Paste a friend's code.", 4200)
+
+    # ---- undo / compare
+    def push_undo(self):
+        now = time.time()
+        if now - self.undo_t > 0.8:
+            self.undo.append(dict(self.cfg.data["style"]))
+            del self.undo[:-60]
+            self.redo.clear()
+        self.undo_t = now
+
+    def _apply_style(self, st):
+        self.cfg.data["style"] = eng.sanitize_style(dict(st))
+        self.cfg.data["preset"] = self.matching_preset() or "Custom"
+        self.save_soon()
+        self.refresh_crosshair()
+
+    def undo_style(self):
+        if not self.undo:
+            self.snack("Nothing to undo")
+            return
+        self.redo.append(dict(self.cfg.data["style"]))
+        self.undo_t = time.time()
+        self._apply_style(self.undo.pop())
+        self.snack("Undone")
+
+    def redo_style(self):
+        if not self.redo:
+            self.snack("Nothing to redo")
+            return
+        self.undo.append(dict(self.cfg.data["style"]))
+        self.undo_t = time.time()
+        self._apply_style(self.redo.pop())
+        self.snack("Redone")
+
+    def compare_style(self):
+        """Flip between the look you have now and how it was before you started editing."""
+        if self.cmp_saved is not None:
+            self._apply_style(self.cmp_saved)
+            self.cmp_saved = None
+            self.snack("Back to your edited look")
+        elif self.undo:
+            self.cmp_saved = dict(self.cfg.data["style"])
+            self._apply_style(self.undo[0])
+            self.snack("Showing the look from before your edits. Press Compare again to return.", 3500)
+        else:
+            self.snack("Change something first, then compare")
+
+    # ---- stats
+    def load_stats(self):
+        try:
+            with open(STATS_PATH, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return {str(k)[:10]: float(v) for k, v in d.items() if isinstance(v, (int, float))}
+        except Exception:
+            return {}
+
+    def tick_stats(self):
+        now = time.time()
+        dt, self.stat_t = now - self.stat_t, now
+        if self.status is not None and 0 < dt < 2:
+            day = time.strftime("%Y-%m-%d")
+            self.stats[day] = self.stats.get(day, 0.0) + dt
+        if now - self.stat_flush > 60:
+            self.stat_flush = now
+            self.save_stats()
+
+    def save_stats(self):
+        try:
+            keep = dict(sorted(self.stats.items())[-60:])
+            with open(STATS_PATH, "w", encoding="utf-8") as f:
+                json.dump(keep, f)
+        except OSError:
+            pass
+
+    def week_hours(self):
+        days = [time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400 * i)) for i in range(7)]
+        return sum(self.stats.get(d, 0.0) for d in days) / 3600.0
+
+    def streak(self):
+        n = 0
+        for i in range(0, 60):
+            d = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400 * i))
+            if self.stats.get(d, 0) > 60:
+                n += 1
+            elif i > 0:
+                break
+        return n
+
+    # ---- command palette
+    def palette_items(self):
+        pages = [("home", "Home"), ("crosshair", "Crosshair"), ("controller", "Controller"),
+                 ("tracking", "Tracking"), ("tools", "Tools"), ("community", "Community"),
+                 ("settings", "Settings")]
+        it = [(f"Go to {lab}", lambda n=n: self.show_page(n)) for n, lab in pages]
+        it += [("Start / stop the overlay", self.toggle_engine),
+               ("Next look", lambda: (self.cfg.cycle_preset(), self.refresh_crosshair())),
+               ("Undo crosshair change", self.undo_style),
+               ("Redo crosshair change", self.redo_style),
+               ("Compare with the look before my edits", self.compare_style),
+               ("Mini status panel on / off", self.toggle_mini),
+               ("Check for updates", lambda: self.do_update_check(auto=False)),
+               ("Report a bug", self.report_bug),
+               ("What's new", self.show_whatsnew),
+               ("Welcome guide", self.show_wizard),
+               ("Sign in with GitHub", self.sign_in_dialog)]
+        it += [(f"Look: {n}", lambda n=n: self.use_preset(n)) for n in self.cfg.all_presets()]
+        return it
+
+    def open_palette(self):
+        if getattr(self, "pal", None) is not None and self.pal.winfo_exists():
+            self.pal.destroy()
+            return
+        d = tk.Toplevel(self)
+        self.pal = d
+        d.overrideredirect(True)
+        d.configure(bg=T["accent_d"])
+        W, H = sc(520), sc(340)
+        d.geometry(f"{W}x{H}+{self.winfo_rootx() + (self.winfo_width() - W) // 2}+{self.winfo_rooty() + sc(90)}")
+        box = tk.Frame(d, bg=T["card"])
+        box.pack(fill="both", expand=True, padx=sc(2), pady=sc(2))
+        var = tk.StringVar()
+        e = tk.Entry(box, textvariable=var, bg=T["card2"], fg=T["text"], relief="flat",
+                     insertbackground=T["text"], font=F(15))
+        e.pack(fill="x", padx=sc(14), pady=(sc(14), sc(8)), ipady=sc(8))
+        lb = tk.Listbox(box, bg=T["card"], fg=T["text"], relief="flat", font=F(13),
+                        selectbackground=T["accent_d"], selectforeground=T["text"],
+                        activestyle="none", highlightthickness=0)
+        lb.pack(fill="both", expand=True, padx=sc(14), pady=(0, sc(14)))
+        items = self.palette_items()
+        shown = []
+
+        def refill(*_):
+            q = var.get().lower().strip()
+            shown[:] = [x for x in items if all(w in x[0].lower() for w in q.split())][:40]
+            lb.delete(0, "end")
+            for name, _f in shown:
+                lb.insert("end", "  " + name)
+            if shown:
+                lb.selection_set(0)
+
+        def run(_e=None):
+            sel = lb.curselection()
+            if not sel:
+                return
+            fn = shown[sel[0]][1]
+            d.destroy()
+            self.after(30, fn)
+
+        def move(delta):
+            sel = lb.curselection()
+            i = max(0, min(len(shown) - 1, (sel[0] if sel else 0) + delta))
+            lb.selection_clear(0, "end")
+            lb.selection_set(i)
+            lb.see(i)
+            return "break"
+        var.trace_add("write", refill)
+        e.bind("<Return>", run)
+        e.bind("<Escape>", lambda _e: d.destroy())
+        e.bind("<Down>", lambda _e: move(1))
+        e.bind("<Up>", lambda _e: move(-1))
+        lb.bind("<Double-Button-1>", run)
+        d.bind("<FocusOut>", lambda _e: d.destroy() if d.focus_get() is None else None)
+        refill()
+        d.focus_force()
+        e.focus_set()
+
+    # ---- mini status panel
+    def toggle_mini(self, on=None):
+        want = (self.mini is None) if on is None else on
+        self.cfg.data["app"]["mini"] = bool(want)
+        self._save()
+        if want and self.mini is None:
+            m = tk.Toplevel(self)
+            m.overrideredirect(True)
+            m.attributes("-topmost", True)
+            m.configure(bg=T["accent_d"])
+            m.geometry(f"{sc(190)}x{sc(64)}+{sc(20)}+{sc(20)}")
+            inner = tk.Frame(m, bg=T["card"])
+            inner.pack(fill="both", expand=True, padx=sc(1), pady=sc(1))
+            m.lbl = tk.Label(inner, text="", bg=T["card"], fg=T["text"], font=F(12, True),
+                             justify="left", anchor="w")
+            m.lbl.pack(fill="both", expand=True, padx=sc(10))
+            drag = {}
+            m.bind("<Button-1>", lambda e: drag.update(x=e.x, y=e.y))
+            m.bind("<B1-Motion>", lambda e: m.geometry(
+                f"+{m.winfo_x() + e.x - drag.get('x', 0)}+{m.winfo_y() + e.y - drag.get('y', 0)}"))
+            m.bind("<Double-Button-1>", lambda e: self.toggle_mini(False))
+            self.mini = m
+            self.mini_loop()
+        elif not want and self.mini is not None:
+            self.mini.destroy()
+            self.mini = None
+
+    def mini_loop(self):
+        m = self.mini
+        if m is None:
+            return
+        try:
+            st = self.status or {}
+            if self.status is None:
+                txt = "Overlay stopped"
+            else:
+                txt = f"{st.get('status', '')}   {st.get('fps', 0):.0f} fps\nlook: {self.cfg.data['preset']}"
+            m.lbl.config(text=txt)
+        except tk.TclError:
+            return
+        self.after(500, self.mini_loop)
+
     def begin(self):
         if self.cfg.data["app"].get("intro", True):
             self.attributes("-alpha", 0.0)
@@ -1152,6 +1411,17 @@ class App(tk.Tk):
 
     def post_intro(self):
         self.fade_in()
+        self.bind_keys()
+        ap = self.cfg.data["app"]
+        today = time.strftime("%Y-%m-%d")
+        if ap["daily_look"] and ap["daily_date"] != today:
+            names = list(self.cfg.all_presets())
+            self.cfg.apply_preset(names[int(time.strftime("%j")) * 7 % len(names)])
+            ap["daily_date"] = today
+            self._save()
+            self.after(900, lambda: self.snack("Today's look: " + self.cfg.data["preset"], 3000))
+        if ap["mini"]:
+            self.after(600, lambda: self.toggle_mini(True))
         if not self.cfg.data["app"]["wizard_done"]:
             self.after(500, self.show_wizard)
         elif self.cfg.data["app"]["last_seen"] != VERSION:
@@ -1401,6 +1671,7 @@ class App(tk.Tk):
             self.stop_engine(then_start=True)
 
     def style_set(self, **kw):
+        self.push_undo()
         st = self.cfg.data["style"]
         st.update(kw)
         self.cfg.data["style"] = eng.sanitize_style(st)
@@ -1458,7 +1729,11 @@ class App(tk.Tk):
             self.snack(f"The overlay stopped by itself. Restarting ({len(self.crashes)}/3).", 3500)
             self.after(800, self.start_engine)
         else:
-            self.snack("The overlay keeps stopping. Make a report in Tools.", 6000)
+            self.snack("The overlay keeps stopping.", 4000)
+            if messagebox.askyesno("Reticle Overlay", "The overlay keeps stopping.\n\nOpen a "
+                                   "prefilled bug report in your browser? Nothing is sent until "
+                                   "you press Submit there, and you can edit it first."):
+                self.report_bug(crash=True)
 
     def stop_engine(self, then_start=False):
         self.expect_exit = True
@@ -1498,6 +1773,9 @@ class App(tk.Tk):
                 self.proc = None
                 if code == 3:
                     self.snack("The overlay is already running")
+                elif code == 4 and not self.expect_exit:
+                    self.snack("Screen size changed. Restarting the overlay.", 3000)
+                    self.after(800, self.start_engine)
                 elif code not in (0, 3) and not self.expect_exit:
                     self.engine_crashed(code)
             if self.stopping_since is not None:
@@ -1517,6 +1795,7 @@ class App(tk.Tk):
                 self.resume_after_calib = False
                 self.start_engine()
             self.tray_events()
+            self.tick_stats()
             self.game_watch()
             self.update_home()
             self.collect_session()
@@ -1641,6 +1920,14 @@ class App(tk.Tk):
                 side="left", padx=sc(10))
         tk.Frame(right, bg=T["card"], height=sc(10)).pack()
 
+        tm = card(wrap, "Your time", "Stored on this PC only, never sent anywhere.")
+        tm.pack(fill="x", pady=(0, sc(14)))
+        self.time_lbl = tk.Label(tm, text="", bg=T["card"], fg=T["text"], font=F(14, True),
+                                 justify="left")
+        self.time_lbl.pack(anchor="w", padx=sc(18), pady=(sc(6), sc(14)))
+        today = self.stats.get(time.strftime("%Y-%m-%d"), 0) / 3600.0
+        self.time_lbl.config(text=f"Today {today:.1f} h    This week {self.week_hours():.1f} h"
+                                  f"    Day streak {self.streak()}")
         ses = card(wrap, "This session", "Fills while the overlay runs. "
                    "Left: tracking quality over the last 2 minutes. "
                    "Right: where the game reticle sat around your screen middle.")
@@ -1861,6 +2148,7 @@ class App(tk.Tk):
                                        ("kind", "Per reticle")], "design", show_tab, h=36)
         self.cx_seg.pack(anchor="w")
 
+        self.build_cx_extras(self.tab_design)
         ed = card(self.tab_design, "Drag to edit", "Grab a round handle and drag it. Each square "
                   "is one pixel of a 1080p screen.")
         ed.pack(fill="x", pady=(sc(14), 0))
@@ -1998,6 +2286,8 @@ class App(tk.Tk):
             self.pcards[name] = pc
 
     def use_preset(self, name):
+        self.undo_t = 0
+        self.push_undo()
         self.cfg.apply_preset(name)
         self.refresh_crosshair()
         self.snack("Look: " + name)
@@ -2076,6 +2366,60 @@ class App(tk.Tk):
         else:
             self.snack("Built-in looks stay. Pick one of your own looks first.")
 
+    def build_cx_extras(self, parent):
+        c = card(parent, "Quick tools")
+        c.pack(fill="x", pady=(sc(14), 0))
+        r = tk.Frame(c, bg=T["card"])
+        r.pack(fill="x", padx=sc(18), pady=(sc(10), sc(6)))
+        Button(r, "Undo", self.undo_style, kind="ghost", h=34).pack(side="left")
+        Button(r, "Redo", self.redo_style, kind="ghost", h=34).pack(side="left", padx=sc(6))
+        Button(r, "Compare before / after", self.compare_style, kind="ghost", h=34).pack(
+            side="left", padx=sc(6))
+        tk.Label(r, text="Ctrl+Z / Ctrl+Y", bg=T["card"], fg=T["muted"], font=F(11)).pack(
+            side="left", padx=sc(10))
+        st = self.cfg.data["style"]
+        row(c, "Confidence ring", "A thin ring that turns green when the tool is sure about "
+            "the reticle and red when it is guessing.",
+            lambda p: Toggle(p, st.get("confidence", False),
+                             lambda v: self.style_set(confidence=bool(v))))
+        ir = row(c, "Your own picture", "Use a small PNG (up to 256 x 256, transparent "
+                 "background) as your crosshair. It is copied into the crosshairs folder.",
+                 lambda p: Button(p, "Choose PNG", self.import_image, kind="ghost", h=34))
+        if st.get("image"):
+            row(c, "Picture in use: " + st["image"], None,
+                lambda p: Button(p, "Back to normal", lambda: self.style_set(
+                    shape="cross", image=""), kind="ghost", h=34))
+        tk.Frame(c, bg=T["card"], height=sc(8)).pack()
+
+    def import_image(self):
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(title="Pick a PNG crosshair",
+                                          filetypes=[("PNG picture", "*.png")])
+        if not path:
+            return
+        try:
+            if os.path.getsize(path) > 256 * 1024:
+                raise ValueError("That file is bigger than 256 KB.")
+            img = tk.PhotoImage(file=path)
+            if img.width() > 256 or img.height() > 256:
+                raise ValueError("The picture must be at most 256 x 256 pixels.")
+            os.makedirs(eng.IMAGE_DIR, exist_ok=True)
+            name = "".join(ch for ch in os.path.basename(path) if ch.isalnum() or ch in "._-")[:60]
+            if not name.lower().endswith(".png"):
+                name += ".png"
+            shutil.copyfile(path, os.path.join(eng.IMAGE_DIR, name))
+        except Exception as exc:
+            self.snack(str(exc) if isinstance(exc, ValueError) else "Could not read that PNG", 4000)
+            return
+        self.style_set(shape="image", image=name)
+        self.snack("Using " + name)
+        for n in ("crosshair",):
+            if n in self.pages:
+                self.pages[n].destroy()
+                del self.pages[n]
+        cur, self.page_name = self.page_name, None
+        self.show_page(cur, animate=False)
+
     def refresh_crosshair(self):
         if "crosshair" not in self.pages or not hasattr(self, "scene"):
             return
@@ -2126,6 +2470,10 @@ class App(tk.Tk):
                                     "while the stick moves. Extra = smoother, a touch more lead.",
             lambda p: Segmented(p, [("off", "Off"), ("smooth", "Smooth"), ("extra", "Extra")],
                                 t["glide"], lambda v: self.cset(("tracking", "glide"), v)))
+        row(a, "Auto smoothing", "Watches how jumpy the crosshair is while you stand still and "
+                                 "adjusts the smoothing for you.",
+            lambda p: Toggle(p, t["smooth_auto"],
+                             lambda v: self.cset(("tracking", "smooth_auto"), bool(v))))
         row(a, "Latency lead", "Aims a few ms ahead using the stick speed. 0 = off.",
             lambda p: Slider(p, 0, 30, t["lead_ms"], 1,
                              lambda v: self.cset(("tracking", "lead_ms"), float(v)),
@@ -2643,6 +2991,21 @@ class App(tk.Tk):
             "The X button hides the window instead of quitting. Right-click the "
             "icon to open, start / stop, change look, or quit.",
             lambda p: Toggle(p, self.cfg.data["app"]["tray"], self.set_tray))
+        row(b, "Mini status panel", "A tiny always-on-top box with fps and status. "
+            "Drag it; double-click to close. Also in the Ctrl+K menu.",
+            lambda p: Toggle(p, self.cfg.data["app"]["mini"], lambda v: self.toggle_mini(bool(v))))
+        row(b, "New look every day", "Picks a different look each day when the app opens.",
+            lambda p: Toggle(p, self.cfg.data["app"]["daily_look"],
+                             lambda v: self.cset(("app", "daily_look"), bool(v))))
+        row(b, "Smaller window", "A compact window size. Restart the app to apply.",
+            lambda p: Toggle(p, self.cfg.data["app"]["compact"],
+                             lambda v: self.cset(("app", "compact"), bool(v))))
+        row(b, "Larger text", "Bigger letters everywhere. Restart the app to apply.",
+            lambda p: Toggle(p, self.cfg.data["app"]["large_text"],
+                             lambda v: self.cset(("app", "large_text"), bool(v))))
+        row(b, "High contrast", "Brighter text and stronger lines. Restart the app to apply.",
+            lambda p: Toggle(p, self.cfg.data["app"]["high_contrast"],
+                             lambda v: self.cset(("app", "high_contrast"), bool(v))))
         row(b, "Desktop shortcut", "Puts a Reticle Overlay icon on your desktop.",
             lambda p: Button(p, "Create", self.desktop_shortcut, kind="ghost", h=34))
         tk.Frame(b, bg=T["card"], height=sc(8)).pack()
@@ -2740,6 +3103,9 @@ class App(tk.Tk):
         Button(br, "Paste a friend's code", self.import_look, kind="ghost", h=36).pack(
             side="left", padx=sc(8))
 
+        self.build_gallery(wrap)
+        self.build_friends(wrap)
+
         c = card(wrap, "Help the project")
         c.pack(fill="x")
         row(c, "Contribute reticle shots", "Send pictures with your Tweak Zone and "
@@ -2752,6 +3118,102 @@ class App(tk.Tk):
                 "https://github.com/" + (self.cfg.data["updates"]["repo"] or eng.DEFAULT_REPO)),
                 kind="ghost", h=34))
         tk.Frame(c, bg=T["card"], height=sc(8)).pack()
+
+    def gallery(self):
+        try:
+            with open(os.path.join(APP_DIR, "looks", "gallery.json"), encoding="utf-8") as f:
+                out = []
+                for it in json.load(f)[:60]:
+                    out.append((str(it["name"])[:24], str(it.get("by", ""))[:24],
+                                eng.sanitize_style(dict(it["style"]))))
+                return out
+        except Exception:
+            return []
+
+    def build_gallery(self, wrap):
+        g = self.gallery()
+        c = card(wrap, "Gallery", "Looks from the project. Click one to use it. "
+                 "Add yours in looks/gallery.json and open a pull request.")
+        c.pack(fill="x", pady=(0, sc(14)))
+        if not g:
+            tk.Label(c, text="No gallery file found.", bg=T["card"], fg=T["muted"],
+                     font=F(12)).pack(anchor="w", padx=sc(18), pady=sc(10))
+            return
+        wk = g[int(time.strftime("%V")) % len(g)]
+        tk.Label(c, text=f"Look of the week: {wk[0]}", bg=T["card"], fg=T["accent"],
+                 font=F(13, True)).pack(anchor="w", padx=sc(18), pady=(sc(6), 0))
+        grid = tk.Frame(c, bg=T["card"])
+        grid.pack(anchor="w", padx=sc(14), pady=(sc(6), sc(14)))
+
+        def use(name):
+            for n, _b, st in g:
+                if n == name:
+                    self.undo_t = 0
+                    self.push_undo()
+                    self.cfg.data["style"] = dict(st)
+                    self.cfg.data["preset"] = self.matching_preset() or "Custom"
+                    self._save()
+                    self.refresh_crosshair()
+                    self.snack("Using: " + n)
+        for i, (n, _b, st) in enumerate(g):
+            PresetCard(grid, n, st, n == wk[0], use, w=96, h=78).grid(
+                row=i // 6, column=i % 6, padx=sc(4), pady=sc(4))
+
+    def build_friends(self, wrap):
+        c = card(wrap, "Friends' looks", "Save the look codes friends send you. "
+                 "Copy their code, type their name, press Save.")
+        c.pack(fill="x", pady=(0, sc(14)))
+        r = tk.Frame(c, bg=T["card"])
+        r.pack(fill="x", padx=sc(18), pady=(sc(8), sc(6)))
+        nv = tk.StringVar()
+        tk.Entry(r, textvariable=nv, width=16, bg=T["card2"], fg=T["text"], relief="flat",
+                 insertbackground=T["text"], font=F(13)).pack(side="left", ipady=sc(5))
+
+        def add():
+            name = nv.get().strip()[:24]
+            try:
+                code = self.clipboard_get().strip()
+                eng.sanitize_style(json.loads(base64.urlsafe_b64decode(code[4:]).decode()))
+                assert code.startswith("RL1:")
+            except Exception:
+                self.snack("Copy a look code first (starts with RL1:)")
+                return
+            if not name:
+                self.snack("Type your friend's name first")
+                return
+            self.cfg.data["friends"][name] = code
+            self._save()
+            self.rebuild_page("community")
+        Button(r, "Save code from clipboard", add, kind="ghost", h=34).pack(side="left", padx=sc(8))
+        for name, code in self.cfg.data["friends"].items():
+            fr = tk.Frame(c, bg=T["card"])
+            fr.pack(fill="x", padx=sc(18), pady=sc(2))
+            tk.Label(fr, text=name, bg=T["card"], fg=T["text"], font=F(13, True)).pack(side="left")
+
+            def use(code=code, name=name):
+                st = eng.sanitize_style(json.loads(base64.urlsafe_b64decode(code[4:]).decode()))
+                self.undo_t = 0
+                self.push_undo()
+                self.cfg.data["style"] = st
+                self.cfg.data["preset"] = self.matching_preset() or "Custom"
+                self._save()
+                self.refresh_crosshair()
+                self.snack(f"Using {name}'s look")
+
+            def rm(name=name):
+                self.cfg.data["friends"].pop(name, None)
+                self._save()
+                self.rebuild_page("community")
+            Button(fr, "Remove", rm, kind="ghost", h=30).pack(side="right")
+            Button(fr, "Use", use, h=30).pack(side="right", padx=sc(6))
+        tk.Frame(c, bg=T["card"], height=sc(12)).pack()
+
+    def rebuild_page(self, name):
+        if name in self.pages:
+            self.pages[name].destroy()
+            del self.pages[name]
+        cur, self.page_name = self.page_name, None
+        self.show_page(cur, animate=False)
 
     def look_code(self):
         raw = json.dumps(self.cfg.data["style"], separators=(",", ":"))
@@ -2889,6 +3351,8 @@ class App(tk.Tk):
         br = tk.Frame(a, bg=T["card"])
         br.pack(fill="x", padx=sc(18), pady=(sc(8), sc(16)))
         Button(br, "Rescan", self.pad_rescan, kind="ghost", h=34).pack(side="left")
+        Button(br, "Rumble test", self.rumble_test, kind="ghost", h=34).pack(side="left", padx=sc(8))
+        Button(br, "Dead zone test (3 s)", self.deadzone_test, kind="ghost", h=34).pack(side="left")
         self.pad_rescan(first=True)
         self.after(60, self.pad_loop)
 
@@ -2926,6 +3390,8 @@ class App(tk.Tk):
         self.calib_lbl.pack(side="left", padx=sc(8))
         self.refresh_calib()
 
+        self.build_tweak_card(wrap)
+
         d = card(wrap, "Shortcut on the pad")
         d.pack(fill="x", pady=sc(14))
         pads = [(k, k if k != "off" else "Off") for k in eng.PAD_COMBOS]
@@ -2933,6 +3399,126 @@ class App(tk.Tk):
             lambda p: Cycle(p, pads, self.cfg.data["pad_toggle"],
                             lambda v: self.cset(("pad_toggle",), v), w=150))
         tk.Frame(d, bg=T["card"], height=sc(8)).pack()
+
+    def rumble_test(self):
+        if self.padobj.rumble():
+            self.snack("Rumble sent")
+        else:
+            self.snack("Rumble works with Xbox-type pads only")
+
+    def deadzone_test(self):
+        """Hands off for 3 s: how far does the right stick drift by itself?"""
+        self.dz = {"until": time.time() + 3.0, "max": 0.0}
+        self.snack("Let go of the sticks for 3 seconds...", 3200)
+        self.after(3300, self.deadzone_done)
+
+    def deadzone_done(self):
+        dz = getattr(self, "dz", None)
+        if not dz:
+            return
+        m = dz["max"]
+        self.dz = None
+        cal = self.cfg.data["calibration"].get("dead", 0)
+        msg = f"Your stick drifts up to {m:.2f} at rest. "
+        if m < 0.05:
+            msg += "That is clean."
+        elif m < 0.15:
+            msg += "A little drift. A game dead zone of about %.2f hides it." % (m + 0.03)
+        else:
+            msg += "That is a lot. Your stick may be worn."
+        self.snack(msg, 6000)
+
+    def build_tweak_card(self, wrap):
+        c = card(wrap, "Tweak Zone helper", "Tell the app which Tweak Zone % you play, calibrate, "
+                 "then save. With two or more saved points it can estimate the % you need for "
+                 "a reticle reach you like. An estimate, not a promise.")
+        c.pack(fill="x", pady=(sc(14), 0))
+        r = tk.Frame(c, bg=T["card"])
+        r.pack(fill="x", padx=sc(18), pady=(sc(8), sc(4)))
+        tk.Label(r, text="My Tweak Zone %", bg=T["card"], fg=T["muted"], font=F(12)).pack(side="left")
+        self.tz_var = tk.StringVar(value=str(self.cfg.data["tweak_history"][-1]["tz"]
+                                              if self.cfg.data["tweak_history"] else ""))
+        tk.Entry(r, textvariable=self.tz_var, width=6, bg=T["card2"], fg=T["text"], relief="flat",
+                 insertbackground=T["text"], font=F(13)).pack(side="left", padx=sc(8), ipady=sc(4))
+        Button(r, "Save with my calibration", self.save_tweak, kind="ghost", h=34).pack(side="left")
+        r2 = tk.Frame(c, bg=T["card"])
+        r2.pack(fill="x", padx=sc(18), pady=(sc(4), sc(4)))
+        tk.Label(r2, text="I want a reach of (px)", bg=T["card"], fg=T["muted"], font=F(12)).pack(side="left")
+        self.reach_var = tk.StringVar(value="120")
+        tk.Entry(r2, textvariable=self.reach_var, width=6, bg=T["card2"], fg=T["text"], relief="flat",
+                 insertbackground=T["text"], font=F(13)).pack(side="left", padx=sc(8), ipady=sc(4))
+        Button(r2, "Estimate", self.estimate_tweak, kind="ghost", h=34).pack(side="left")
+        self.tz_lbl = tk.Label(c, text="", bg=T["card"], fg=T["accent"], font=F(12, True),
+                               justify="left", wraplength=sc(620))
+        self.tz_lbl.pack(anchor="w", padx=sc(18), pady=(sc(4), sc(2)))
+        self.tz_cv = tk.Canvas(c, width=sc(620), height=sc(130), bg=T["card2"], highlightthickness=0)
+        self.tz_cv.pack(padx=sc(18), pady=(sc(4), sc(16)), anchor="w")
+        self.draw_tweak()
+
+    def tweak_gain(self):
+        cal = self.cfg.data["calibration"]
+        if not cal.get("gain_x"):
+            return None
+        return (abs(cal["gain_x"]) + abs(cal["gain_y"])) / 2.0
+
+    def save_tweak(self):
+        try:
+            tz = float(self.tz_var.get().replace(",", "."))
+            assert 0 < tz <= 100
+        except Exception:
+            self.snack("Type your Tweak Zone as a number, like 7.5")
+            return
+        g = self.tweak_gain()
+        if g is None:
+            self.snack("Calibrate the stick first (Stick sync card above)")
+            return
+        h = [x for x in self.cfg.data["tweak_history"] if abs(x["tz"] - tz) > 1e-6]
+        h.append({"tz": tz, "gain": round(g, 1), "date": time.strftime("%Y-%m-%d %H:%M")})
+        self.cfg.data["tweak_history"] = h[-20:]
+        self._save()
+        self.draw_tweak()
+        self.snack("Saved")
+
+    def estimate_tweak(self):
+        h = self.cfg.data["tweak_history"]
+        try:
+            want = float(self.reach_var.get().replace(",", "."))
+        except ValueError:
+            self.snack("Type the reach in pixels, like 120")
+            return
+        if not h:
+            self.snack("Save at least one point first")
+            return
+        k = sum(x["gain"] / x["tz"] for x in h) / len(h)      # px per %
+        self.tz_lbl.config(text=f"For a reach of {want:.0f} px try about "
+                                f"{want / k:.1f} % Tweak Zone (assumes reach grows evenly with the %).")
+
+    def draw_tweak(self):
+        cv, h = self.tz_cv, sorted(self.cfg.data["tweak_history"], key=lambda x: x["tz"])
+        cv.delete("all")
+        W, H = sc(620), sc(130)
+        if not h:
+            cv.create_text(W / 2, H / 2, text="Saved points show up here", fill=T["muted"], font=F(12))
+            self.tz_lbl.config(text="")
+            return
+        xs, ys = [x["tz"] for x in h], [x["gain"] for x in h]
+        x1, y1 = max(xs) * 1.15, max(ys) * 1.15
+        pts = [(sc(40) + (W - sc(60)) * a / x1, H - sc(24) - (H - sc(40)) * b / y1) for a, b in zip(xs, ys)]
+        cv.create_line(sc(40), H - sc(24), W - sc(10), H - sc(24), fill=T["line"])
+        cv.create_line(sc(40), sc(10), sc(40), H - sc(24), fill=T["line"])
+        cv.create_text(sc(40), H - sc(10), text="Tweak Zone %", fill=T["muted"], font=F(10), anchor="w")
+        cv.create_text(sc(6), sc(10), text="px", fill=T["muted"], font=F(10), anchor="w")
+        if len(pts) > 1:
+            cv.create_line(*[c for p in pts for c in p], fill=T["accent_d"], width=sc(2))
+        for (px, py), a, b in zip(pts, xs, ys):
+            cv.create_oval(px - sc(4), py - sc(4), px + sc(4), py + sc(4), fill=T["accent"], outline="")
+            cv.create_text(px, py - sc(12), text=f"{a:g}% / {b:.0f}px", fill=T["text"], font=F(10))
+        if len(h) >= 2:
+            ratios = [x["gain"] / x["tz"] for x in h]
+            spread = (max(ratios) - min(ratios)) / (sum(ratios) / len(ratios)) * 100
+            self.tz_lbl.config(text="Your points are %s (spread %.0f %%)." % (
+                "very even, so the estimate is reliable" if spread < 15 else
+                "uneven, so treat the estimate loosely", spread))
 
     def pad_rescan(self, first=False):
         kind, text = self.pad_info()
@@ -2944,7 +3530,7 @@ class App(tk.Tk):
     def fire_pressed(self, raw):
         if raw["kind"] == "xinput":
             return raw["rt"] > 120
-        fire = self.cfg.data["fire"]
+        fire = eng.fire_for(self.cfg, self.padobj)
         if fire["joy_axis"]:
             v = raw["axes"].get(fire["joy_axis"], fire["axis_rest"])
             return (v - fire["axis_rest"]) * fire["axis_dir"] > 20000
@@ -2978,8 +3564,22 @@ class App(tk.Tk):
         else:
             cv.create_text(W / 2, H / 2, text="No controller found", fill=T["muted"], font=F(14))
             return
+        dzr = self.cfg.data["calibration"].get("dead", 0) or 0
+        dz = getattr(self, "dz", None)
         for cx, x, y, lab in sticks:
             cv.create_oval(cx - R, H / 2 - R, cx + R, H / 2 + R, outline=T["line"], width=sc(2))
+            if lab == "Right stick":
+                self.trail.append((x, y))
+                if dz is not None and time.time() < dz["until"]:
+                    dz["max"] = max(dz["max"], (x * x + y * y) ** 0.5)
+                n = len(self.trail)
+                for i, (tx_, ty_) in enumerate(self.trail):
+                    cv.create_oval(cx + tx_ * R * 0.75 - 2, H / 2 - ty_ * R * 0.75 - 2,
+                                   cx + tx_ * R * 0.75 + 2, H / 2 - ty_ * R * 0.75 + 2,
+                                   fill=mix(T["card2"], T["accent"], (i + 1) / n * 0.7), outline="")
+                if dzr > 0:
+                    rr = R * 0.75 * dzr
+                    cv.create_oval(cx - rr, H / 2 - rr, cx + rr, H / 2 + rr, outline=T["warn"], dash=(3, 3))
             cv.create_oval(cx - R / 2, H / 2 - R / 2, cx + R / 2, H / 2 + R / 2, outline=T["line"])
             k = R * 0.75
             cv.create_oval(cx + x * k - sc(9), H / 2 - y * k - sc(9), cx + x * k + sc(9),
@@ -3024,6 +3624,7 @@ class App(tk.Tk):
 
     def reset_fire(self):
         self.cfg.data["fire"] = dict(eng.DEFAULTS["fire"])
+        self.cfg.data["fire_profiles"].pop((self.padobj.name or self.padobj.kind)[:60], None)
         self._save()
         self.refresh_fire_label()
         self.snack("Fire button reset to RT / R2")
@@ -3069,6 +3670,8 @@ class App(tk.Tk):
                     res = eng.learn_fire(st["rest"], st["best"])
                     if res:
                         self.cfg.data["fire"] = res
+                        self.cfg.data["fire_profiles"][
+                            (self.padobj.name or self.padobj.kind)[:60]] = dict(res)
                         self._save()
                         lbl.config(text="Got it!")
                         sub.config(text="Your fire button is saved.")
@@ -3510,7 +4113,7 @@ class App(tk.Tk):
         if self.update_info:
             webbrowser.open(self.update_info[1])
 
-    def report_bug(self):
+    def report_bug(self, crash=False):
         """Open a prefilled GitHub issue in the browser. The user presses submit."""
         import urllib.parse
         repo = self.cfg.data["updates"]["repo"].strip() or eng.DEFAULT_REPO
@@ -3518,7 +4121,13 @@ class App(tk.Tk):
                 f"App {VERSION}, Python {sys.version.split()[0]}, "
                 f"Windows {sys.getwindowsversion().major}.{sys.getwindowsversion().build}\n"
                 "Tip: attach a report zip from Tools > Make report if you can.")
-        q = urllib.parse.urlencode({"title": "Bug: ", "body": body})
+        if crash:
+            try:
+                with open(os.path.join(LOGS_DIR, "crashes.txt"), encoding="utf-8") as f:
+                    body += "\n\nRecent crashes:\n" + "".join(f.readlines()[-6:])
+            except OSError:
+                pass
+        q = urllib.parse.urlencode({"title": "Crash: " if crash else "Bug: ", "body": body})
         webbrowser.open(f"https://github.com/{repo}/issues/new?{q}")
 
     def reset_settings(self):
@@ -3564,7 +4173,10 @@ class App(tk.Tk):
             t = traymod.Tray(ICON_ICO, "Reticle Overlay",
                              [("open", "Open Reticle Overlay"),
                               ("toggle", "Start / stop the overlay"),
-                              ("look", "Next look"), ("-", "-"), ("quit", "Quit")])
+                              ("look", "Next look")]
+                             + [(f"look:{n}", f"Look: {n}")
+                                for n in list(self.cfg.all_presets())[:8]]
+                             + [("-", "-"), ("quit", "Quit")])
             self.tray = t if t.ok else None
             if self.tray is None:
                 self.snack("Could not create the tray icon")
@@ -3585,11 +4197,23 @@ class App(tk.Tk):
             elif ev == "look":
                 self.cfg.cycle_preset()
                 self.refresh_crosshair()
+            elif ev.startswith("look:"):
+                self.use_preset(ev[5:])
             elif ev == "quit":
                 self.on_close()
                 return
 
+    def remember_window(self):
+        try:
+            if self.state() == "normal" and not self.cfg.data["app"]["compact"]:
+                self.cfg.data["app"]["geometry"] = self.geometry()
+                self._save()
+            self.save_stats()
+        except Exception:
+            pass
+
     def close_request(self):
+        self.remember_window()
         """The window's X button: hide to the tray if it is on, else quit."""
         if self.tray is not None:
             self.withdraw()
@@ -3597,6 +4221,7 @@ class App(tk.Tk):
             self.on_close()
 
     def on_close(self):
+        self.remember_window()
         if self.tray is not None:
             self.tray.close()
             self.tray = None

@@ -1,0 +1,12 @@
+name: Share a look
+description: Suggest a crosshair for the gallery
+labels: [look]
+body:
+  - type: input
+    id: name
+    attributes: {label: Name of the look}
+    validations: {required: true}
+  - type: textarea
+    id: code
+    attributes: {label: Look code, description: "Community > Copy my current look. It starts with RL1:"}
+    validations: {required: true}

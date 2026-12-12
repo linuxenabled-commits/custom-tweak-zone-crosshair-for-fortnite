@@ -34,6 +34,7 @@ Notes:
 """
 
 import argparse
+import collections
 import copy
 import ctypes
 import json
@@ -136,6 +137,7 @@ VK_F6, VK_F7, VK_F8, VK_F9, VK_F10 = 0x75, 0x76, 0x77, 0x78, 0x79
 KEY_VK = {f"F{i}": 0x6F + i for i in range(1, 13)}
 KEY_VK.update({"Insert": 0x2D, "Home": 0x24, "End": 0x23, "PageUp": 0x21,
                "PageDown": 0x22, "Pause": 0x13, "ScrollLock": 0x91})
+EXIT_CODE = [0]
 GLIDE_MODES = ("off", "smooth", "extra")
 JOY_AXES = ("dwXpos", "dwYpos", "dwZpos", "dwRpos", "dwUpos", "dwVpos")
 HOTKEY_ACTIONS = ("preset", "snap", "toggle", "recenter", "quit")
@@ -155,7 +157,7 @@ MSS = getattr(mss, "MSS", mss.mss)  # new name in mss 10+, same object
 
 # ---------------------------------------------------------- app settings ---
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 DEFAULT_REPO = "linuxenabled-commits/custom-tweak-zone-crosshair-for-fortnite"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
@@ -165,11 +167,12 @@ STOP_PATH = os.path.join(APP_DIR, "stop.flag")
 GAME_PREFIX = "fortniteclient-win64-shipping"   # the game's program name
 
 SHAPES = ["cross", "t", "x", "dot", "circle", "diamond", "square",
-          "chevron", "triangle", "bracket"]
+          "chevron", "triangle", "bracket", "image"]
+IMAGE_DIR = os.path.join(APP_DIR, "crosshairs")
 
 STYLE_DEFAULT = {
     "shape": "cross", "size": 9, "thickness": 2, "gap": 4, "dot": True,
-    "dot_size": 2, "outline": False, "outline_auto": False, "pulse": False,
+    "dot_size": 2, "outline": False, "outline_auto": False, "pulse": False, "confidence": False, "image": "",
     "color_mode": "status",
     "color": "#00FF66", "opacity": 100,
 }
@@ -202,16 +205,21 @@ DEFAULTS = {
         "smoothing": True, "smooth_strength": 50, "zone": DEFAULT_ZONE,
         "lead_ms": 0, "fps_cap": 0, "use_stick": True,
         "fast_recheck": True, "idle_throttle": True, "glide": "smooth",
+        "smooth_auto": False,
     },
     "display": {"show_fps": False, "toasts": True, "debug_log": True},
     "game": {"only_when_focused": True, "autostart_with_game": False},
     "updates": {"remind": True, "repo": DEFAULT_REPO},
     "app": {"start_with_windows": False, "theme": "dark", "accent": "#3DDC97",
-            "last_seen": "", "wizard_done": False, "tray": False, "intro": True},
+            "last_seen": "", "wizard_done": False, "tray": False, "intro": True,
+            "daily_look": False, "daily_date": "", "geometry": "", "compact": False,
+            "large_text": False, "high_contrast": False, "mini": False},
     "hotkeys": {"preset": "F6", "snap": "F7", "toggle": "F8",
                 "recenter": "F9", "quit": "F10"},
     "pad_toggle": "off",
     "fire": {"joy_button": 7, "joy_axis": "", "axis_rest": 0, "axis_dir": 1},
+    "fire_profiles": {},
+    "tweak_history": [], "friends": {}, "stats": {},
     "kind_looks": {},
     "calibration": {},
     "memory": {"last_kind": ""},
@@ -255,6 +263,11 @@ def sanitize_style(st):
     s["opacity"] = int(_num(s["opacity"], 20, 100, 100))
     s["outline_auto"] = bool(s.get("outline_auto", False))
     s["pulse"] = bool(s.get("pulse", False))
+    s["confidence"] = bool(s.get("confidence", False))
+    img = os.path.basename(str(s.get("image") or ""))
+    s["image"] = img if img.lower().endswith(".png") and len(img) < 80 else ""
+    if s["shape"] == "image" and not s["image"]:
+        s["shape"] = "cross"
     s["dot"] = bool(s["dot"])
     s["outline"] = bool(s["outline"])
     s["color_mode"] = "custom" if s["color_mode"] == "custom" else "status"
@@ -264,6 +277,32 @@ def sanitize_style(st):
     if s["color"].lower() == KEY_COLOR.lower():
         s["color"] = "#010204"      # never the transparent key colour
     return s
+
+
+def sanitize_fire(fr):
+    fr = dict(fr)
+    fr["joy_button"] = int(_num(fr.get("joy_button", 7), -1, 31, 7))
+    fr["joy_axis"] = fr.get("joy_axis") if fr.get("joy_axis") in JOY_AXES else ""
+    fr["axis_rest"] = int(_num(fr.get("axis_rest", 0), 0, 65535, 0))
+    fr["axis_dir"] = 1 if fr.get("axis_dir", 1) >= 0 else -1
+    return fr
+
+
+def fire_for(cfg, stick):
+    """The fire settings for the pad that is plugged in (per-pad profile first)."""
+    if cfg is None:
+        return None
+    key = getattr(stick, "name", "") or getattr(stick, "kind", "")
+    return cfg.data["fire_profiles"].get(key) or cfg.data["fire"]
+
+
+def auto_strength(jitter, base):
+    """Smoothing strength (0-100) for the measured standstill jitter in px."""
+    if jitter < 0.35:
+        return max(0, base - 15)
+    if jitter > 1.4:
+        return min(100, base + 20)
+    return base
 
 
 def sanitize(d):
@@ -278,17 +317,31 @@ def sanitize(d):
     t["zone"] = int(_num(t["zone"], 40, 200, DEFAULT_ZONE))
     t["lead_ms"] = _num(t["lead_ms"], 0, 40, 0)
     t["fps_cap"] = int(_num(t["fps_cap"], 0, 360, 0))
+    t["smooth_auto"] = bool(t.get("smooth_auto", False))
     t["glide"] = t["glide"] if t["glide"] in GLIDE_MODES else "smooth"
-    fr = d["fire"]
-    fr["joy_button"] = int(_num(fr.get("joy_button", 7), -1, 31, 7))
-    fr["joy_axis"] = fr.get("joy_axis") if fr.get("joy_axis") in JOY_AXES else ""
-    fr["axis_rest"] = int(_num(fr.get("axis_rest", 0), 0, 65535, 0))
-    fr["axis_dir"] = 1 if fr.get("axis_dir", 1) >= 0 else -1
+    d["fire"] = sanitize_fire(d["fire"])
     for k in ("use_stick", "fast_recheck", "idle_throttle"):
         t[k] = bool(t[k])
     a = d["app"]
     a["tray"] = bool(a.get("tray", False))
-    a["intro"] = bool(a.get("intro", True))
+    for k in ("intro", "daily_look", "compact", "large_text", "high_contrast", "mini"):
+        a[k] = bool(a.get(k, DEFAULTS["app"][k]))
+    a["daily_date"] = str(a.get("daily_date", ""))[:10]
+    a["geometry"] = str(a.get("geometry", ""))[:40]
+    th = d.get("tweak_history")
+    d["tweak_history"] = [
+        {"tz": float(_num(h.get("tz", 0), 0, 100, 0)), "gain": float(_num(h.get("gain", 0), 0, 5000, 0)),
+         "date": str(h.get("date", ""))[:16]}
+        for h in (th if isinstance(th, list) else []) if isinstance(h, dict)][-20:]
+    fr_ = d.get("friends")
+    d["friends"] = {str(k)[:24]: str(v)[:3000] for k, v in fr_.items()
+                    if str(v).startswith("RL1:")} if isinstance(fr_, dict) else {}
+    stt = d.get("stats")
+    d["stats"] = {str(k)[:10]: float(_num(v, 0, 86400, 0)) for k, v in
+                  sorted(stt.items())[-60:]} if isinstance(stt, dict) else {}
+    fp = d.get("fire_profiles")
+    d["fire_profiles"] = {str(k)[:60]: sanitize_fire(v) for k, v in fp.items()
+                          if isinstance(v, dict)} if isinstance(fp, dict) else {}
     a["theme"] = a["theme"] if a["theme"] in ("dark", "light") else "dark"
     col = str(a.get("accent", ""))
     if not (len(col) == 7 and col[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in col[1:])):
@@ -749,6 +802,29 @@ class Stick:
         elif still(info.dwRpos) and still(info.dwUpos):
             self.axes = ("dwRpos", "dwUpos")
         # otherwise keep Z and R: the fit test throws a wrong pair away
+
+    def connected(self):
+        if self.dll is not None and self.slot is not None:
+            st = XINPUT_STATE()
+            return self.dll.XInputGetState(self.slot, ctypes.byref(st)) == 0
+        if self.joy is not None:
+            return _joy_info(self.winmm, self.joy) is not None
+        return False
+
+    def rumble(self, ms=500, strength=40000):
+        """Shake an Xbox-type pad (XInput only). Returns True if it was sent."""
+        if self.dll is None or self.slot is None:
+            return False
+
+        class VIB(ctypes.Structure):
+            _fields_ = [("l", wintypes.WORD), ("r", wintypes.WORD)]
+        try:
+            self.dll.XInputSetState(self.slot, ctypes.byref(VIB(strength, strength)))
+            threading.Timer(ms / 1000.0, lambda: self.dll.XInputSetState(
+                self.slot, ctypes.byref(VIB(0, 0)))).start()
+            return True
+        except Exception:
+            return False
 
     def raw(self):
         """Everything the pad reports, for the button checker."""
@@ -1938,6 +2014,7 @@ class Tracker(threading.Thread):
         self.smooth_on = smooth
         self.smooth = (Smoother(), Smoother())
         self.cx, self.cy, self.follow = cx, cy, follow
+        self.screen0 = (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
         self.sz = sz
         self.detector = detector
         self.verbose = verbose
@@ -2060,7 +2137,10 @@ class Tracker(threading.Thread):
                                         VK_F8: "toggle", VK_F9: "recenter",
                                         VK_F10: "quit"},
                 "pad": 0, "auto_out": False, "pulse": False}
-        t_cfg = t_cmd = t_game = t_run = t_status = t_pad = 0.0
+        t_cfg = t_cmd = t_game = t_run = t_status = t_pad = t_chk = t_rescan = 0.0
+        pad_up = had_pad = bool(self.stick is not None and self.stick.kind != "none"
+                                and self.stick.connected())
+        raw_hist = collections.deque(maxlen=30)
         running, focused, paused = False, True, False
         pct = 0.0
         t_prev = time.perf_counter()
@@ -2094,7 +2174,9 @@ class Tracker(threading.Thread):
             live["auto_out"] = bool(cfg.style().get("outline_auto"))
             live["pulse"] = bool(cfg.style().get("pulse"))
             self.smooth_on = self.smooth_arg and bool(t["smoothing"])
-            fc = 8.0 * (0.0625 ** (t["smooth_strength"] / 100.0))
+            strength = (live.get("auto_str", t["smooth_strength"]) if t["smooth_auto"]
+                        else t["smooth_strength"])
+            fc = 8.0 * (0.0625 ** (strength / 100.0))
             for sm in self.smooth:
                 sm.fc = fc
 
@@ -2119,6 +2201,39 @@ class Tracker(threading.Thread):
                 if t_loop - t_cfg > 0.4:
                     t_cfg = t_loop
                     refresh()
+                if t_loop - t_chk > 1.0:
+                    t_chk = t_loop
+                    if (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)) != self.screen0:
+                        self.toast("Screen size changed: restarting")
+                        EXIT_CODE[0] = 4
+                        self.quit = True
+                    if self.stick is not None:
+                        up = self.stick.connected() if self.stick.kind != "none" else False
+                        if up != pad_up:
+                            pad_up = up
+                            if pad_up:
+                                self.toast("Controller connected")
+                            elif had_pad:
+                                self.toast("Controller disconnected")
+                            had_pad = had_pad or pad_up
+                        if not up and t_loop - t_rescan > 2.0:
+                            t_rescan = t_loop
+                            fresh = Stick()
+                            if fresh.kind != "none":
+                                self.stick = fresh
+                                self.stick_on = True
+                                pad_up = False      # next check announces it
+                    if (cfg is not None and cfg.data["tracking"]["smooth_auto"]
+                            and len(raw_hist) >= 30):
+                        xs = [p[0] for p in raw_hist]
+                        ys = [p[1] for p in raw_hist]
+                        if max(xs) - min(xs) < 4 and max(ys) - min(ys) < 4:
+                            jit = float(np.sqrt(np.var(xs) + np.var(ys)))
+                            live["auto_str"] = auto_strength(
+                                jit, cfg.data["tracking"]["smooth_strength"])
+                            fc = 8.0 * (0.0625 ** (live["auto_str"] / 100.0))
+                            for sm in self.smooth:
+                                sm.fc = fc
                 if t_loop - t_cmd > 0.25:
                     t_cmd = t_loop
                     self._poll_commands()
@@ -2140,7 +2255,7 @@ class Tracker(threading.Thread):
                             self.toast("Debug picture saved")
                         elif action == "recenter":
                             self.recenter = True
-                            self.toast("Recentered")
+                            self.toast("Re-locking: searching again")
                         elif action == "preset" and cfg is not None:
                             self.toast("Look: " + cfg.cycle_preset())
                         elif action == "quit":
@@ -2150,7 +2265,7 @@ class Tracker(threading.Thread):
                 if live["pulse"]:
                     fire = key_down(0x01) or (
                         self.stick is not None
-                        and self.stick.trigger(cfg.data["fire"] if cfg else None))
+                        and self.stick.trigger(fire_for(cfg, self.stick)))
                     if fire != self.state.get("fire"):
                         with self.lock:
                             self.state["fire"] = fire
@@ -2202,6 +2317,9 @@ class Tracker(threading.Thread):
                     if det is not None:
                         det.reset()
                     sx, sy = float(self.cx), float(self.cy)
+                    FORCE[0] = True
+                    PREV[0] = ""
+                    SCOPE_LAST[0] = None
                     self.recenter = False
 
                 hit = None
@@ -2285,6 +2403,7 @@ class Tracker(threading.Thread):
                     fx, fy, score = hit
                     tx = self.cx + fx - half
                     ty = self.cy + fy - half
+                    raw_hist.append((tx, ty))
                     now_s = time.perf_counter()
                     if last is None:
                         sx, sy = tx, ty
@@ -2531,9 +2650,17 @@ def style_prims(st, s):
             for sy_ in (-1, 1):
                 P += [("line", sx_ * a, sy_ * a, sx_ * (a - e), sy_ * a),
                       ("line", sx_ * a, sy_ * a, sx_ * a, sy_ * (a - e))]
+    elif shape == "image":
+        P.append(("image", a))
     if st["dot"] or shape == "dot":
         P.append(("dot", max(1, int(round(st["dot_size"] * s)))))
     return P
+
+
+def _conf_colour(conf):
+    """Red (lost) to green (locked) for the confidence ring."""
+    c = max(0.0, min(1.0, float(conf)))
+    return "#%02x%02x%02x" % (int(255 * (1 - c)), int(200 * c + 40 * (1 - c)), 60)
 
 
 class Drawer:
@@ -2547,12 +2674,32 @@ class Drawer:
         self.style = None
         self.color = None
         self.visible = False
+        self.imgs = []
+        self.conf_item = None
+        self.conf = None
+
+    def _image(self, name, size_px):
+        """Load crosshairs/<name> and scale it to about size_px wide."""
+        try:
+            img = tk.PhotoImage(file=os.path.join(IMAGE_DIR, name))
+            w = max(1, img.width())
+            if size_px >= w:
+                img = img.zoom(max(1, int(round(size_px / w))))
+            else:
+                img = img.subsample(max(1, int(round(w / size_px))))
+            return img
+        except Exception:
+            return None
 
     def rebuild(self, style):
         c = self.c
         for it, _p, _o in self.items:
             c.delete(it)
         self.items = []
+        if self.conf_item is not None:
+            c.delete(self.conf_item)
+            self.conf_item = None
+        self.imgs = []
         self.style = dict(style)
         self.color = None
         s = self.s
@@ -2563,7 +2710,15 @@ class Drawer:
         layers.append(("#ffffff", th, False))
         for colour, width, is_out in layers:
             for p in prims:
-                if p[0] == "line":
+                if p[0] == "image":
+                    if is_out:
+                        continue
+                    img = self._image(style.get("image", ""), p[1] * 2)
+                    if img is None:
+                        continue
+                    self.imgs.append(img)
+                    it = c.create_image(0, 0, image=img, state="hidden")
+                elif p[0] == "line":
                     it = c.create_line(0, 0, 0, 0, fill=colour, width=width,
                                        capstyle="projecting", state="hidden")
                 elif p[0] == "dot":
@@ -2573,15 +2728,24 @@ class Drawer:
                     it = c.create_oval(0, 0, 0, 0, fill="", outline=colour,
                                        width=width, state="hidden")
                 self.items.append((it, p, is_out))
+        if style.get("confidence"):
+            self.conf_item = c.create_oval(0, 0, 0, 0, outline="#00ff66",
+                                           width=max(1, int(round(s))), state="hidden")
         self.visible = False
 
-    def draw(self, x, y, color):
+    def draw(self, x, y, color, conf=None):
         c = self.c
         ow = self.ow
+        if self.conf_item is not None and conf is not None:
+            r = max(4, int(round(self.style["size"] * self.s))) + int(5 * self.s)
+            c.coords(self.conf_item, x - r, y - r, x + r, y + r)
+            c.itemconfigure(self.conf_item, state="normal", outline=_conf_colour(conf))
         for it, p, is_out in self.items:
             k = p[0]
             if k == "line":
                 c.coords(it, x + p[1], y + p[2], x + p[3], y + p[4])
+            elif k == "image":
+                c.coords(it, x, y)
             else:
                 r = p[1] + (ow if (is_out and k == "dot") else 0)
                 c.coords(it, x - r, y - r, x + r, y + r)
@@ -2589,6 +2753,8 @@ class Drawer:
             self.color = color
             for it, p, is_out in self.items:
                 if not is_out:
+                    if p[0] == "image":
+                        continue
                     if p[0] == "ring":
                         c.itemconfigure(it, outline=color)
                     else:
@@ -2599,6 +2765,8 @@ class Drawer:
                 c.itemconfigure(it, state="normal")
 
     def hide(self):
+        if self.conf_item is not None:
+            self.c.itemconfigure(self.conf_item, state="hidden")
         if self.visible:
             self.visible = False
             for it, _p, _o in self.items:
@@ -2726,11 +2894,12 @@ def run_overlay(cx, cy, follow, sz, detector=None, verbose=False,
             col = (st["color"] if st["color_mode"] == "custom"
                    else s.get("color", COLOR))
             # only redraw when the crosshair moved by a visible amount
-            if (lxy is None or abs(x - lxy[0]) >= 0.25
+            if (lxy is None or abs(x - lxy[0]) >= 0.25 or abs(s.get("pct", 0) - seen.get("pct", 0)) > 0.04
                     or abs(y - lxy[1]) >= 0.25 or col != drawer.color
                     or not drawer.visible):
                 seen["last_xy"] = (x, y)
-                drawer.draw(x, y, col)
+                seen["pct"] = s.get("pct", 0.0)
+                drawer.draw(x, y, col, s.get("pct", 0.0))
 
         disp = cfg.data["display"]
         # fps / time readout
@@ -3316,6 +3485,8 @@ def main():
                 smooth=not args.raw, cfg=cfg,
                 calib_seconds=args.calibrate_stick or 0.0,
                 status_path=STATUS_PATH if args.status else None)
+    if EXIT_CODE[0]:
+        raise SystemExit(EXIT_CODE[0])
 
 
 if __name__ == "__main__":

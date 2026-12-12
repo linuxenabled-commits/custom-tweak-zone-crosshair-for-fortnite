@@ -396,3 +396,15 @@ screenshots and the large `_wide` pictures out of git.
 - `run_tests.py --offline` is what GitHub Actions runs (no screen needed).
 - Not done: single-exe build, teach-a-new-reticle learning, flick prediction, fix for the 4
   remaining >=40 px offset misses.
+
+## 17. Versions 1.4.0 and 1.5.0 additions
+
+- **Glide** (engine): moves the crosshair between detections; `tracking.glide` off/smooth/extra.
+- **Fire input**: `Stick.trigger(fire)`, `learn_fire`, `fire` plus per-pad `fire_profiles` (key = pad name), `fire_for(cfg, stick)`.
+- **Pages**: Home, Crosshair (tabs Design / Looks / Per reticle), Controller, Tracking, Tools, Community, Settings. Never assign `self.pad` in the App (it is a method); the Stick object is `self.padobj`.
+- **Intro/splash** `show_splash`, `greeting()`; setting `app.intro`. New wizard `show_wizard` (side panel, 5 steps).
+- **GitHub sign-in** is optional (device flow in `contribute.py`); account chip in the sidebar; `set_account`.
+- **1.5.0 engine**: style keys `confidence` and `image` (PNG file name inside `crosshairs/`, shape "image"); `Drawer.draw(x, y, color, conf)`; `Stick.connected()/rumble()`; pad connect/disconnect toasts and re-scan; screen-size watch (exit code 4 = restart me); F9 recenter sets `FORCE`; `tracking.smooth_auto`; `auto_strength`.
+- **1.5.0 app**: undo/redo/compare (`push_undo`), command palette `open_palette` (Ctrl+K), mini panel, stats in `stats.json` (not in settings), friends/gallery (`looks/gallery.json`, made by `tools/make_gallery.py`), Tweak Zone helper (`tweak_history`), accessibility settings, remembered window geometry.
+- Still open: language options, upvotes on looks, drag-and-drop of look codes, learning reticles by name, a real installer (see `installer/`), code signing (`docs/SIGNING.md`).
+- Do not delete the user's `settings.json` while testing. Tests should point `eng.Config.__init__.__defaults__` at a temp path (see `_tmp/feat_t.py`).

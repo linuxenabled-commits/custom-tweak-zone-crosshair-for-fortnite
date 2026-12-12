@@ -1,0 +1,242 @@
+[
+ {
+  "name": "Ice",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "cross",
+   "size": 9,
+   "thickness": 2,
+   "gap": 3,
+   "dot": true,
+   "dot_size": 2,
+   "outline": true,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#7FDBFF",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Neon pink",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "cross",
+   "size": 8,
+   "thickness": 2,
+   "gap": 4,
+   "dot": true,
+   "dot_size": 2,
+   "outline": true,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#FF4FD8",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Sniper dot",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "dot",
+   "size": 9,
+   "thickness": 2,
+   "gap": 4,
+   "dot": true,
+   "dot_size": 3,
+   "outline": true,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#FF3B3B",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Tiny plus",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "cross",
+   "size": 5,
+   "thickness": 1,
+   "gap": 2,
+   "dot": true,
+   "dot_size": 2,
+   "outline": true,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#FFFFFF",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Gold ring",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "circle",
+   "size": 10,
+   "thickness": 2,
+   "gap": 4,
+   "dot": true,
+   "dot_size": 2,
+   "outline": false,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#FFD23F",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Hex green",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "diamond",
+   "size": 9,
+   "thickness": 2,
+   "gap": 4,
+   "dot": true,
+   "dot_size": 2,
+   "outline": false,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#3DDC97",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Chevron",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "chevron",
+   "size": 10,
+   "thickness": 3,
+   "gap": 4,
+   "dot": true,
+   "dot_size": 2,
+   "outline": true,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#FFFFFF",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Bracket",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "bracket",
+   "size": 11,
+   "thickness": 2,
+   "gap": 4,
+   "dot": true,
+   "dot_size": 2,
+   "outline": true,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#B48CFF",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Wide T",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "t",
+   "size": 12,
+   "thickness": 2,
+   "gap": 3,
+   "dot": true,
+   "dot_size": 2,
+   "outline": true,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#FFB020",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Triangle",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "triangle",
+   "size": 9,
+   "thickness": 2,
+   "gap": 4,
+   "dot": true,
+   "dot_size": 2,
+   "outline": true,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#4C9AFF",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "X hunter",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "x",
+   "size": 9,
+   "thickness": 2,
+   "gap": 3,
+   "dot": true,
+   "dot_size": 2,
+   "outline": true,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#FF5C5C",
+   "opacity": 100
+  }
+ },
+ {
+  "name": "Square lock",
+  "by": "linuxenabled",
+  "style": {
+   "shape": "square",
+   "size": 8,
+   "thickness": 2,
+   "gap": 4,
+   "dot": true,
+   "dot_size": 2,
+   "outline": false,
+   "outline_auto": false,
+   "pulse": false,
+   "confidence": false,
+   "image": "",
+   "color_mode": "custom",
+   "color": "#00E5FF",
+   "opacity": 100
+  }
+ }
+]
