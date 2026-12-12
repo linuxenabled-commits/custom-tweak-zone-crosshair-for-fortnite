@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Tools > Contribute reticle shots is switched on (GitHub sign-in app added).
+
 ## 1.2.0
 
 Crosshair
