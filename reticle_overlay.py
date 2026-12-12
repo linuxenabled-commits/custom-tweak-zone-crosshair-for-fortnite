@@ -157,7 +157,7 @@ MSS = getattr(mss, "MSS", mss.mss)  # new name in mss 10+, same object
 
 # ---------------------------------------------------------- app settings ---
 
-VERSION = "1.5.6"
+VERSION = "1.5.7"
 DEFAULT_REPO = "linuxenabled-commits/custom-tweak-zone-crosshair-for-fortnite"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
@@ -205,7 +205,7 @@ DEFAULTS = {
         "smoothing": True, "smooth_strength": 50, "zone": DEFAULT_ZONE,
         "lead_ms": 0, "fps_cap": 0, "use_stick": True,
         "fast_recheck": True, "idle_throttle": True, "glide": "smooth",
-        "smooth_auto": False,
+        "smooth_auto": False, "pipeline": True,
     },
     "display": {"show_fps": False, "toasts": True, "debug_log": True},
     "game": {"only_when_focused": True, "autostart_with_game": False},
@@ -320,6 +320,7 @@ def sanitize(d):
     t["lead_ms"] = _num(t["lead_ms"], 0, 100, 0)
     t["fps_cap"] = int(_num(t["fps_cap"], 0, 360, 0))
     t["smooth_auto"] = bool(t.get("smooth_auto", False))
+    t["pipeline"] = bool(t.get("pipeline", True))
     t["glide"] = t["glide"] if t["glide"] in GLIDE_MODES else "smooth"
     d["fire"] = sanitize_fire(d["fire"])
     for k in ("use_stick", "fast_recheck", "idle_throttle"):
@@ -2026,6 +2027,52 @@ def fit_stick_calibration(samples):
             "max_off": round(float(max_off), 1), "dead": round(dead, 2)}
 
 
+class Grabber(threading.Thread):
+    """Takes the next screen picture while the detector works on the last one.
+
+    Grabbing costs about 8 ms and detecting 10-20 ms. One after the other they
+    cap the tracker near 35 fps; side by side the slower of the two sets the
+    pace. The tracker asks for a picture with request() and collects it with get().
+    """
+
+    def __init__(self, region):
+        super().__init__(daemon=True)
+        self.region = region
+        self.cond = threading.Condition()
+        self.want = threading.Event()
+        self.shot = None
+        self.seq = 0
+        self.taken = 0
+        self.stop_flag = False
+        self.err = None
+
+    def run(self):
+        try:
+            with MSS() as s:
+                while not self.stop_flag:
+                    if not self.want.wait(0.25):
+                        continue
+                    self.want.clear()
+                    sh = s.grab(self.region)
+                    with self.cond:
+                        self.shot = sh
+                        self.seq += 1
+                        self.cond.notify_all()
+        except Exception as exc:          # the tracker falls back to grabbing itself
+            self.err = exc
+
+    def request(self):
+        self.want.set()
+
+    def get(self, timeout=0.4):
+        with self.cond:
+            if self.cond.wait_for(lambda: self.seq != self.taken or self.err is not None, timeout):
+                if self.seq != self.taken:
+                    self.taken = self.seq
+                    return self.shot
+        return None
+
+
 class Tracker(threading.Thread):
     def __init__(self, cx, cy, follow, sz, detector=None, verbose=False,
                  use_stick=True, smooth=True, cfg=None, calib_seconds=0.0,
@@ -2223,6 +2270,11 @@ class Tracker(threading.Thread):
                 print("controller: none found (XInput or joystick), "
                       "stick sync is off")
 
+        grab = None
+        if cfg is not None and cfg.data["tracking"].get("pipeline", True):
+            grab = Grabber(region)
+            grab.start()
+            grab.request()
         with MSS() as sct:
             while not self.quit:
                 t_loop = time.perf_counter()
@@ -2357,7 +2409,13 @@ class Tracker(threading.Thread):
                 if self.follow:
                     if self.stick is not None:
                         stick = self.stick.read()
-                    shot = sct.grab(region)
+                    shot = grab.get() if grab is not None else None
+                    if shot is None:
+                        shot = sct.grab(region)
+                        if grab is not None and grab.err is not None:
+                            grab = None
+                    if grab is not None:
+                        grab.request()          # the next picture, while we detect
                     frame = np.asarray(shot)
                     if live["auto_out"] and frames % 12 == 0:
                         lum = float(frame[::6, ::6, :3].mean())

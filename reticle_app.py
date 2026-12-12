@@ -2655,6 +2655,10 @@ class App(tk.Tk):
                                     "while the stick moves. Extra = smoother, a touch more lead.",
             lambda p: Segmented(p, [("off", "Off"), ("smooth", "Smooth"), ("extra", "Extra")],
                                 t["glide"], lambda v: self.cset(("tracking", "glide"), v)))
+        row(a, "Fast capture", "Grabs the next picture while the last one is analysed. "
+                               "Raises the tracking rate a lot. Restart the overlay to apply.",
+            lambda p: Toggle(p, t["pipeline"],
+                             lambda v: self.cset(("tracking", "pipeline"), bool(v), True)))
         row(a, "Auto smoothing", "Watches how jumpy the crosshair is while you stand still and "
                                  "adjusts the smoothing for you.",
             lambda p: Toggle(p, t["smooth_auto"],

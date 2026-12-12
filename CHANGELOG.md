@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.7
+
+- Faster tracking: the screen is grabbed on a second thread while the last picture is analysed ("Fast capture", Tracking page, on by default). In a desktop test the tracking rate went from 57 to 82 fps. The crosshair itself was already drawn at screen speed with Glide; this makes the data it follows fresher.
+
 ## 1.5.6
 
 - Fast stick movement: fixed two causes of the crosshair lagging and jumping. A big step is now measured against the last raw detection (before, it was measured against the smoothed position, which lags, so fast moves were wrongly cut in half), and a fast stick no longer makes the tool wait for a second sighting before following.
