@@ -157,7 +157,7 @@ MSS = getattr(mss, "MSS", mss.mss)  # new name in mss 10+, same object
 
 # ---------------------------------------------------------- app settings ---
 
-VERSION = "1.5.5"
+VERSION = "1.5.6"
 DEFAULT_REPO = "linuxenabled-commits/custom-tweak-zone-crosshair-for-fortnite"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
@@ -317,7 +317,7 @@ def sanitize(d):
     t["smoothing"] = bool(t["smoothing"])
     t["smooth_strength"] = int(_num(t["smooth_strength"], 0, 100, 50))
     t["zone"] = int(_num(t["zone"], 40, 200, DEFAULT_ZONE))
-    t["lead_ms"] = _num(t["lead_ms"], 0, 40, 0)
+    t["lead_ms"] = _num(t["lead_ms"], 0, 100, 0)
     t["fps_cap"] = int(_num(t["fps_cap"], 0, 360, 0))
     t["smooth_auto"] = bool(t.get("smooth_auto", False))
     t["glide"] = t["glide"] if t["glide"] in GLIDE_MODES else "smooth"
@@ -568,14 +568,14 @@ class Smoother:
         tau = 1.0 / (2.0 * np.pi * cutoff)
         return 1.0 / (1.0 + tau / dt)
 
-    def step(self, x, t):
+    def step(self, x, t, boost=0.0):
         if self.x is None or self.t is None:
             self.x, self.dx, self.t = x, 0.0, t
             return x
         dt = min(0.1, max(1e-3, t - self.t))
         self.t = t
         self.dx += self._alpha(self.dc, dt) * ((x - self.x) / dt - self.dx)
-        cutoff = self.fc + self.beta * abs(self.dx)
+        cutoff = self.fc + self.beta * abs(self.dx) + boost
         self.x += self._alpha(cutoff, dt) * (x - self.x)
         return self.x
 
@@ -1921,7 +1921,7 @@ class Detector:
 # ------------------------------------------------------------- tracker ---
 
 
-def _agree(hit, last, pending, pending_n, sz, hint=None):
+def _agree(hit, last, pending, pending_n, sz, hint=None, extra=0.0):
     """Two-frame check. Return (hit or None, pending, pending_n, hold).
 
     A small aim dot is always checked twice, because one white speck is easy
@@ -1934,7 +1934,7 @@ def _agree(hit, last, pending, pending_n, sz, hint=None):
             return hit, None, 0, False     # the stick already agrees
     if last is not None and not weak:
         jump = ((hit[0] - last[0]) ** 2 + (hit[1] - last[1]) ** 2) ** 0.5
-        if jump <= sz.confirm_jump:
+        if jump <= sz.confirm_jump + extra:
             return hit, None, 0, False         # small step: trust it
     near = 9e9
     if pending is not None:
@@ -2163,6 +2163,7 @@ class Tracker(threading.Thread):
         pad_up = had_pad = bool(self.stick is not None and self.stick.kind != "none"
                                 and self.stick.connected())
         raw_hist = collections.deque(maxlen=30)
+        raw_prev = raw_cur = None
         running, focused, paused = False, True, False
         pct = 0.0
         t_prev = time.perf_counter()
@@ -2423,8 +2424,10 @@ class Tracker(threading.Thread):
                     # two-frame check: a new spot, or a big jump, must show up
                     # twice before the crosshair moves there
                     hint = None if det is None else det.hint
+                    sp_ = (stick_v[0] ** 2 + stick_v[1] ** 2) ** 0.5
                     hit, pending, pending_n, hold = _agree(
-                        hit, last, pending, pending_n, self.sz, hint)
+                        hit, last, pending, pending_n, self.sz, hint,
+                        extra=min(45.0, 9.0 * sp_) * self.sz.s)
 
                 if hit is not None:
                     fx, fy, score = hit
@@ -2432,17 +2435,24 @@ class Tracker(threading.Thread):
                     ty = self.cy + fy - half
                     raw_hist.append((tx, ty))
                     now_s = time.perf_counter()
+                    raw_prev, raw_cur = raw_cur, (tx, ty)
                     if last is None:
                         sx, sy = tx, ty
                         self.smooth[0].reset(sx, now_s)
                         self.smooth[1].reset(sy, now_s)
                     else:
-                        if (tx - sx) ** 2 + (ty - sy) ** 2 > self.sz.max_step ** 2:
-                            tx = sx + (tx - sx) * 0.5
-                            ty = sy + (ty - sy) * 0.5
+                        # a very big jump between two frames is halved; it is
+                        # measured against the last RAW position, not the smoothed
+                        # one, which lags behind and made fast moves look like jumps
+                        if raw_prev is not None and (
+                                (tx - raw_prev[0]) ** 2 + (ty - raw_prev[1]) ** 2
+                                > self.sz.max_step ** 2):
+                            tx = raw_prev[0] + (tx - raw_prev[0]) * 0.5
+                            ty = raw_prev[1] + (ty - raw_prev[1]) * 0.5
                         if self.smooth_on:
-                            sx = self.smooth[0].step(tx, now_s)
-                            sy = self.smooth[1].step(ty, now_s)
+                            boost = min(60.0, 15.0 * (stick_v[0] ** 2 + stick_v[1] ** 2) ** 0.5)
+                            sx = self.smooth[0].step(tx, now_s, boost)
+                            sy = self.smooth[1].step(ty, now_s, boost)
                         else:
                             sx, sy = tx, ty
                     last = (fx, fy)
@@ -2493,7 +2503,7 @@ class Tracker(threading.Thread):
                                      stick[1] + stick_v[1] * live["lead"],
                                      0.0, 0.0)
                     if p0 is not None and p1 is not None:
-                        cap_ = 12.0 * self.sz.s
+                        cap_ = 40.0 * self.sz.s
                         lx = max(-cap_, min(cap_, p1[0] - p0[0]))
                         ly = max(-cap_, min(cap_, p1[1] - p0[1]))
 

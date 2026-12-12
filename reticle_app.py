@@ -2660,7 +2660,7 @@ class App(tk.Tk):
             lambda p: Toggle(p, t["smooth_auto"],
                              lambda v: self.cset(("tracking", "smooth_auto"), bool(v))))
         row(a, "Latency lead", "Aims a few ms ahead using the stick speed. 0 = off.",
-            lambda p: Slider(p, 0, 30, t["lead_ms"], 1,
+            lambda p: Slider(p, 0, 100, t["lead_ms"], 1,
                              lambda v: self.cset(("tracking", "lead_ms"), float(v)),
                              width=200, fmt="{:.0f} ms"))
         tk.Frame(a, bg=T["card"], height=sc(8)).pack()

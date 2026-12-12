@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.6
+
+- Fast stick movement: fixed two causes of the crosshair lagging and jumping. A big step is now measured against the last raw detection (before, it was measured against the smoothed position, which lags, so fast moves were wrongly cut in half), and a fast stick no longer makes the tool wait for a second sighting before following.
+- Smoothing opens up while the stick is moving fast, so it stays calm at rest but does not trail.
+- Latency lead now goes up to 100 ms (was 30) and can shift the crosshair up to 40 px (was 12).
+
 ## 1.5.5
 
 - Controller > "My in-game controller settings": hipfire and aim sensitivity (horizontal and vertical, 1 to 100 %), Tweak Zone %, in-game dead zone and aim curve (linear or exponential).
