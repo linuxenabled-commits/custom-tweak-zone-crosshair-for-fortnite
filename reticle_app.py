@@ -11,6 +11,7 @@ off this PC, except the optional "check for updates" button (one request to
 api.github.com, no personal data, off by default).
 """
 
+import base64
 import ctypes
 import io
 import json
@@ -41,7 +42,24 @@ T = dict(bg="#0D1117", side="#0A0D12", card="#151B23", card2="#1B232D",
          line="#2A3340", text="#E6EDF3", muted="#8794A3", accent="#3DDC97",
          accent_d="#1F7A55", blue="#4C9AFF", warn="#FFC400", bad="#FF5C5C",
          on_accent="#05140D")
+DARK = dict(T, track="#2B3542", knob_off="#C9D1D9", hov="#212B37", tile="#242E3A",
+            dbg="#3A1D22", dbh="#52262D")
+LIGHT = dict(DARK, bg="#F2F4F8", side="#E6EAF0", card="#FFFFFF", card2="#EDF0F5",
+             line="#D3D9E2", text="#18212B", muted="#5E6B7B", blue="#2F6FDB",
+             warn="#A87700", bad="#D23B3B", track="#C7CEDA", knob_off="#FFFFFF",
+             hov="#E3E8EF", tile="#E0E5EC", dbg="#FBE3E3", dbh="#F6CFCF")
+ACCENTS = ["#3DDC97", "#4C9AFF", "#FF7AC6", "#FFB020", "#B48CFF", "#FF5C5C"]
 SCALE = [1.0]
+
+
+def apply_theme(theme="dark", accent="#3DDC97"):
+    T.clear()
+    T.update(LIGHT if theme == "light" else DARK)
+    r, g, b = (int(accent[i:i + 2], 16) for i in (1, 3, 5))
+    T["accent"] = accent
+    T["accent_d"] = mix(accent, T["bg"], 0.55)
+    T["hov_accent"] = mix(accent, "#FFFFFF", 0.25)
+    T["on_accent"] = "#06130C" if (0.299 * r + 0.587 * g + 0.114 * b) > 120 else "#FFFFFF"
 
 
 def sc(n):
@@ -113,9 +131,9 @@ def rrect(c, x0, y0, x1, y1, r, **kw):
 
 class Button(tk.Canvas):
     KINDS = {
-        "primary": ("accent", "#58E8AA", "on_accent", None),
-        "ghost": ("card2", "#242E3A", "text", "line"),
-        "danger": ("#3A1D22", "#52262D", "bad", None),
+        "primary": ("accent", "hov_accent", "on_accent", None),
+        "ghost": ("card2", "tile", "text", "line"),
+        "danger": ("dbg", "dbh", "bad", None),
     }
 
     def __init__(self, parent, text, command=None, kind="primary", w=None,
@@ -179,6 +197,26 @@ class Button(tk.Canvas):
                          fill=fg, font=self.f)
 
 
+class Cycle(Button):
+    """A button that steps through a list of values each click."""
+
+    def __init__(self, parent, options, value, command, w=130, skip=None):
+        self.opts = [(v, l) for v, l in options]
+        self.i = next((n for n, (v, _l) in enumerate(self.opts) if v == value), 0)
+        self.on_pick, self.skip = command, skip
+        super().__init__(parent, self.opts[self.i][1], self._next, kind="ghost",
+                         w=w, h=32, size=12)
+
+    def _next(self):
+        for _ in range(len(self.opts)):
+            self.i = (self.i + 1) % len(self.opts)
+            if not self.skip or not self.skip(self.opts[self.i][0]):
+                break
+        self.text = self.opts[self.i][1]
+        self.draw()
+        self.on_pick(self.opts[self.i][0])
+
+
 class Toggle(tk.Canvas):
     def __init__(self, parent, value=False, command=None):
         super().__init__(parent, width=sc(46), height=sc(26),
@@ -211,12 +249,12 @@ class Toggle(tk.Canvas):
         self.delete("all")
         W, H = sc(46), sc(26)
         rrect(self, 1, 1, W - 1, H - 1, H / 2,
-              fill=mix("#2B3542", T["accent"], self.pos), outline="")
+              fill=mix(T["track"], T["accent"], self.pos), outline="")
         pad = sc(3)
         d = H - 2 * pad
         x = pad + self.pos * (W - 2 * pad - d)
         self.create_oval(x, pad, x + d, pad + d,
-                         fill=mix("#C9D1D9", "#FFFFFF", self.pos), outline="")
+                         fill=mix(T["knob_off"], "#FFFFFF", self.pos), outline="")
 
 
 class Slider(tk.Canvas):
@@ -277,7 +315,7 @@ class Slider(tk.Canvas):
         x0, x1 = sc(10), self.tw - sc(10)
         f = (self.val - self.lo) / max(1e-9, self.hi - self.lo)
         xv = x0 + f * (x1 - x0)
-        rrect(self, x0, y - sc(3), x1, y + sc(3), sc(3), fill="#2B3542",
+        rrect(self, x0, y - sc(3), x1, y + sc(3), sc(3), fill=T["track"],
               outline="")
         if xv > x0 + 1:
             rrect(self, x0, y - sc(3), xv, y + sc(3), sc(3), fill=T["accent"],
@@ -524,7 +562,7 @@ class PresetCard(tk.Canvas):
     def draw(self):
         self.delete("all")
         rrect(self, 1, 1, self.W - 1, self.H - 1, sc(12),
-              fill=mix(T["card2"], "#212B37", self.hv),
+              fill=mix(T["card2"], T["hov"], self.hv),
               outline=mix(T["line"], T["accent"], self.hv),
               width=sc(2) if self.sel else 1)
         cx, cy = self.W / 2, sc(36)
@@ -844,6 +882,8 @@ class App(tk.Tk):
             pass
         SCALE[0] = max(1.0, self.winfo_fpixels("1i") / 96.0)
         self.cfg = eng.Config()
+        ap = self.cfg.data["app"]
+        apply_theme(ap["theme"], ap["accent"])
         self.title("Reticle Overlay")
         self.configure(bg=T["bg"])
         self.geometry(f"{sc(1060)}x{sc(720)}")
@@ -922,8 +962,13 @@ class App(tk.Tk):
         try:
             self.update_idletasks()
             hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
-            for attr, val in ((20, 1), (19, 1), (35, 0x0017110D),
-                              (34, 0x0017110D), (36, 0x00F3EDE6)):
+            bgc = T["bg"]
+            bgr = int(bgc[5:7] + bgc[3:5] + bgc[1:3], 16)
+            fg = T["text"]
+            fgr = int(fg[5:7] + fg[3:5] + fg[1:3], 16)
+            dark = 1 if T["bg"] == DARK["bg"] else 0
+            for attr, val in ((20, dark), (19, dark), (35, bgr),
+                              (34, bgr), (36, fgr)):
                 v = ctypes.c_int(val)
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(
                     hwnd, attr, ctypes.byref(v), 4)
@@ -1224,13 +1269,14 @@ class App(tk.Tk):
 
         right = card(cols, "Hotkeys", "Work while the game has focus.")
         right.grid(row=0, column=1, sticky="nsew", padx=(sc(7), 0))
-        for k, d in (("F6", "next look"), ("F7", "save debug picture"),
-                     ("F8", "crosshair on / off"), ("F9", "recenter"),
-                     ("F10", "quit the overlay")):
+        hkd = self.cfg.data["hotkeys"]
+        for k, d in ((hkd["preset"], "next look"), (hkd["snap"], "save debug picture"),
+                     (hkd["toggle"], "crosshair on / off"), (hkd["recenter"], "recenter"),
+                     (hkd["quit"], "quit the overlay")):
             r = tk.Frame(right, bg=T["card"])
             r.pack(fill="x", padx=sc(18), pady=sc(4))
             tk.Label(r, text=k, bg=T["card2"], fg=T["accent"], font=F(12, True),
-                     width=4, pady=sc(2)).pack(side="left")
+                     width=6, pady=sc(2)).pack(side="left")
             tk.Label(r, text=d, bg=T["card"], fg=T["text"], font=F(13)).pack(
                 side="left", padx=sc(10))
         tk.Frame(right, bg=T["card"], height=sc(10)).pack()
@@ -1342,7 +1388,7 @@ class App(tk.Tk):
                 frac = 1.0 if text == "Ready" else 0.35 if text == "Learning" else 0.0
             bar.delete("all")
             w = bar.winfo_width()
-            rrect(bar, 0, 0, w, sc(5), sc(3), fill="#2B3542", outline="")
+            rrect(bar, 0, 0, w, sc(5), sc(3), fill=T["track"], outline="")
             if frac > 0.01:
                 rrect(bar, 0, 0, max(sc(6), w * frac), sc(5), sc(3), fill=colb,
                       outline="")
@@ -1372,19 +1418,18 @@ class App(tk.Tk):
         a.grid(row=0, column=0, sticky="nsew", padx=(0, sc(7)))
         self.ctl = {}
         shapes = [("cross", "Cross"), ("t", "T"), ("x", "X"), ("dot", "Dot"),
-                  ("circle", "Ring"), ("diamond", "Diamond"), ("square", "Box")]
-        sg = tk.Frame(a, bg=T["card"])
-        sg.pack(anchor="w", padx=sc(18), pady=(sc(8), sc(6)))
-        self.ctl["shape"] = Segmented(sg, shapes[:4], st["shape"] if st["shape"] in
-                                      [s for s, _ in shapes[:4]] else "-",
-                                      lambda v: self.style_set(shape=v), h=32)
-        self.ctl["shape"].pack(anchor="w")
-        sg2 = tk.Frame(a, bg=T["card"])
-        sg2.pack(anchor="w", padx=sc(18), pady=(0, sc(6)))
-        self.ctl["shape2"] = Segmented(sg2, shapes[4:], st["shape"] if st["shape"] in
-                                       [s for s, _ in shapes[4:]] else "-",
-                                       lambda v: self.style_set(shape=v), h=32)
-        self.ctl["shape2"].pack(anchor="w")
+                  ("circle", "Ring"), ("diamond", "Diamond"), ("square", "Box"),
+                  ("chevron", "Chevron"), ("triangle", "Triangle"),
+                  ("bracket", "Brackets")]
+        groups = [shapes[:4], shapes[4:7], shapes[7:]]
+        for gi, grp in enumerate(groups):
+            sg = tk.Frame(a, bg=T["card"])
+            sg.pack(anchor="w", padx=sc(18), pady=(sc(8) if gi == 0 else 0, sc(6)))
+            key = "shape" if gi == 0 else f"shape{gi + 1}"
+            self.ctl[key] = Segmented(
+                sg, grp, st["shape"] if st["shape"] in [v for v, _ in grp] else "-",
+                lambda v: self.style_set(shape=v), h=32)
+            self.ctl[key].pack(anchor="w")
         for key, lbl, lo, hi in (("size", "Size", 2, 40), ("thickness", "Thickness", 1, 8),
                                  ("gap", "Center gap", 0, 20),
                                  ("dot_size", "Dot size", 1, 8)):
@@ -1430,12 +1475,17 @@ class App(tk.Tk):
         self.ctl["outline"] = row(b, "Black outline", "Easier to see on bright scenes.",
                                   lambda p: Toggle(p, st["outline"],
                                                    lambda v: self.style_set(outline=v)))
+        self.ctl["outline_auto"] = row(
+            b, "Outline on bright scenes", "Adds the outline by itself when the "
+            "background around the reticle is bright.",
+            lambda p: Toggle(p, st["outline_auto"],
+                             lambda v: self.style_set(outline_auto=v)))
         self.ctl["opacity"] = row(b, "Opacity", None, lambda p: Slider(
             p, 20, 100, st["opacity"], 5,
             lambda v: self.style_set(opacity=int(v)), width=150, fmt="{:.0f}%"))
         tk.Frame(b, bg=T["card"], height=sc(8)).pack()
 
-        self.pbox = card(wrap, "Looks", "Click one to use it. Press F6 in the game to cycle.")
+        self.pbox = card(wrap, "Looks", "Click one to use it. Press " + self.cfg.data["hotkeys"]["preset"] + " in the game to cycle.")
         self.pbox.pack(fill="x")
         self.pgrid = tk.Frame(self.pbox, bg=T["card"])
         self.pgrid.pack(anchor="w", padx=sc(14), pady=(sc(8), sc(6)))
@@ -1453,6 +1503,26 @@ class App(tk.Tk):
         self.pdel = Button(sv, "Delete this look", self.delete_preset,
                            kind="danger", h=34, size=12)
         self.pdel.pack(side="left")
+        sh = tk.Frame(self.pbox, bg=T["card"])
+        sh.pack(fill="x", padx=sc(18), pady=(0, sc(16)))
+        tk.Label(sh, text="Share a look", bg=T["card"], fg=T["muted"],
+                 font=F(12)).pack(side="left")
+        Button(sh, "Copy look code", self.export_look, kind="ghost", h=34,
+               size=12).pack(side="left", padx=sc(10))
+        Button(sh, "Paste a look code", self.import_look, kind="ghost", h=34,
+               size=12).pack(side="left")
+
+        kc = card(wrap, "Look per reticle type",
+                  "Switch looks by itself when the game reticle changes, for "
+                  "example a different look while you use a scope.")
+        kc.pack(fill="x", pady=(sc(14), 0))
+        names = [("", "Same as above")] + [(n, n) for n in self.cfg.all_presets()]
+        kl = self.cfg.data["kind_looks"]
+        for kind, label in (("white", "Normal reticle"), ("scope", "Scope"),
+                            ("faint", "Faint reticle (bow)"), ("warm", "Sights (holo, red dot)")):
+            row(kc, label, None, lambda p, k=kind: Cycle(
+                p, names, kl.get(k, ""), lambda v, k=k: self.set_kind_look(k, v), w=170))
+        tk.Frame(kc, bg=T["card"], height=sc(8)).pack()
         self.refresh_crosshair()
 
     def build_presets(self):
@@ -1498,6 +1568,41 @@ class App(tk.Tk):
         self.build_presets()
         self.snack("Saved look: " + name)
 
+    def set_kind_look(self, kind, name):
+        kl = self.cfg.data["kind_looks"]
+        if name:
+            kl[kind] = name
+        else:
+            kl.pop(kind, None)
+        self._save()
+        self.snack("Saved")
+
+    def export_look(self):
+        raw = json.dumps(self.cfg.data["style"], separators=(",", ":"))
+        code = "RL1:" + base64.urlsafe_b64encode(raw.encode()).decode()
+        self.clipboard_clear()
+        self.clipboard_append(code)
+        self.snack("Look code copied. Send it to a friend.")
+
+    def import_look(self):
+        try:
+            txt = self.clipboard_get().strip()
+            if not txt.startswith("RL1:") or len(txt) > 4000:
+                raise ValueError
+            st = eng.sanitize_style(json.loads(base64.urlsafe_b64decode(txt[4:]).decode()))
+        except Exception:
+            self.snack("Copy a look code first (it starts with RL1:)")
+            return
+        n, name = 1, "Imported 1"
+        while name in self.cfg.data["user_presets"] or name in eng.PRESETS:
+            n += 1
+            name = f"Imported {n}"
+        self.cfg.data["user_presets"][name] = st
+        self.cfg.apply_preset(name)
+        self.build_presets()
+        self.refresh_crosshair()
+        self.snack("Imported as: " + name)
+
     def delete_preset(self):
         name = self.cfg.data["preset"]
         if name in self.cfg.data["user_presets"]:
@@ -1522,10 +1627,11 @@ class App(tk.Tk):
         self.ctl["dot"].set(st["dot"], animate=False)
         self.ctl["outline"].set(st["outline"], animate=False)
         self.ctl["mode"].set(st["color_mode"], animate=False)
-        self.ctl["shape"].set(st["shape"] if st["shape"] in
-                              ("cross", "t", "x", "dot") else "-", animate=False)
-        self.ctl["shape2"].set(st["shape"] if st["shape"] in
-                               ("circle", "diamond", "square") else "-", animate=False)
+        for key, grp in (("shape", ("cross", "t", "x", "dot")),
+                         ("shape2", ("circle", "diamond", "square")),
+                         ("shape3", ("chevron", "triangle", "bracket"))):
+            self.ctl[key].set(st["shape"] if st["shape"] in grp else "-", animate=False)
+        self.ctl["outline_auto"].set(st["outline_auto"], animate=False)
         if self.hex.get().lower() != st["color"].lower():
             self.hex.delete(0, "end")
             self.hex.insert(0, st["color"])
@@ -1729,6 +1835,40 @@ class App(tk.Tk):
             lambda p: Toggle(p, d["debug_log"], lambda v: self.cset(("display", "debug_log"), v)))
         tk.Frame(a, bg=T["card"], height=sc(8)).pack()
 
+        ap = self.cfg.data["app"]
+        ar = card(wrap, "Look of the app", "The app restarts to apply a change.")
+        ar.pack(fill="x", pady=(sc(14), 0))
+        row(ar, "Theme", None, lambda p: Segmented(
+            p, [("dark", "Dark"), ("light", "Light")], ap["theme"],
+            self.set_theme, h=32))
+        sw = row(ar, "Accent colour", None,
+                 lambda p: tk.Frame(p, bg=T["card"]))
+        for col in ACCENTS:
+            cv = tk.Canvas(sw, width=sc(26), height=sc(26), bg=T["card"],
+                           highlightthickness=0, cursor="hand2")
+            cv.create_oval(2, 2, sc(24), sc(24), fill=col,
+                           outline=T["text"] if col == ap["accent"] else T["card"],
+                           width=sc(2))
+            cv.pack(side="left", padx=sc(3))
+            cv.bind("<Button-1>", lambda e, c=col: self.set_accent(c))
+        tk.Frame(ar, bg=T["card"], height=sc(8)).pack()
+
+        hk = card(wrap, "Hotkeys", "Click a key to change it. They work while the game has focus.")
+        hk.pack(fill="x", pady=sc(14))
+        keys = [(k, k) for k in eng.KEY_VK]
+        hot = self.cfg.data["hotkeys"]
+        for act, label in (("preset", "Next look"), ("snap", "Save a debug picture"),
+                           ("toggle", "Crosshair on / off"), ("recenter", "Recenter"),
+                           ("quit", "Quit the overlay")):
+            row(hk, label, None, lambda p, a=act: Cycle(
+                p, keys, hot[a], lambda v, a=a: self.set_hotkey(a, v), w=110,
+                skip=lambda v, a=a: any(v == hot[o] for o in hot if o != a)))
+        pads = [(k, k if k != "off" else "Off") for k in eng.PAD_COMBOS]
+        row(hk, "Controller: crosshair on / off", "Hold the buttons together. Works with an Xbox-type pad.",
+            lambda p: Cycle(p, pads, self.cfg.data["pad_toggle"],
+                            lambda v: self.cset(("pad_toggle",), v), w=150))
+        tk.Frame(hk, bg=T["card"], height=sc(8)).pack()
+
         b = card(wrap, "Game")
         b.pack(fill="x", pady=sc(14))
         row(b, "Only work when Fortnite is the active window",
@@ -1786,6 +1926,21 @@ class App(tk.Tk):
         Button(er, "Reset all settings", self.reset_settings, kind="danger", h=34).pack(side="left")
         Button(er, "Open app folder", lambda: os.startfile(APP_DIR), kind="ghost",
                h=34).pack(side="left", padx=sc(10))
+
+    def set_theme(self, v):
+        self.cset(("app", "theme"), v)
+        self._save()
+        self.after(250, self.relaunch)
+
+    def set_accent(self, col):
+        self.cset(("app", "accent"), col)
+        self._save()
+        self.after(250, self.relaunch)
+
+    def set_hotkey(self, act, key):
+        self.cfg.data["hotkeys"][act] = key
+        self._save()
+        self.snack(f"{act}: {key}")
 
     def startup_on(self):
         return os.path.exists(os.path.join(startup_folder(), APP_LNK))
@@ -1916,6 +2071,16 @@ class App(tk.Tk):
             ok, msg = install_update(zurl)
             self.after(0, lambda: self._update_installed(ok, msg))
         threading.Thread(target=work, daemon=True).start()
+
+    def relaunch(self):
+        try:
+            subprocess.Popen([python_exe(windowless=True),
+                              os.path.join(APP_DIR, "ReticleApp.pyw")],
+                             cwd=APP_DIR, creationflags=NO_WINDOW)
+        except Exception as exc:
+            messagebox.showerror("Reticle Overlay", f"Could not restart: {exc}")
+            return
+        self.on_close()
 
     def _update_installed(self, ok, msg):
         self.upd_busy = False

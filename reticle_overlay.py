@@ -133,6 +133,14 @@ DOT = True             # small center dot
 KEY_COLOR = "#010203"  # transparent color key, do not use this color elsewhere
 
 VK_F6, VK_F7, VK_F8, VK_F9, VK_F10 = 0x75, 0x76, 0x77, 0x78, 0x79
+KEY_VK = {f"F{i}": 0x6F + i for i in range(1, 13)}
+KEY_VK.update({"Insert": 0x2D, "Home": 0x24, "End": 0x23, "PageUp": 0x21,
+               "PageDown": 0x22, "Pause": 0x13, "ScrollLock": 0x91})
+HOTKEY_ACTIONS = ("preset", "snap", "toggle", "recenter", "quit")
+HOTKEY_DEFAULT = {"preset": "F6", "snap": "F7", "toggle": "F8",
+                  "recenter": "F9", "quit": "F10"}
+PAD_COMBOS = {"off": 0, "Back + Start": 0x30, "LB + RB + Back": 0x320,
+              "L3 + R3": 0xC0, "LB + RB + Start": 0x310}
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x20
 WS_EX_LAYERED = 0x80000
@@ -154,11 +162,13 @@ CMD_PATH = os.path.join(APP_DIR, "cmd.txt")
 STOP_PATH = os.path.join(APP_DIR, "stop.flag")
 GAME_PREFIX = "fortniteclient-win64-shipping"   # the game's program name
 
-SHAPES = ["cross", "t", "x", "dot", "circle", "diamond", "square"]
+SHAPES = ["cross", "t", "x", "dot", "circle", "diamond", "square",
+          "chevron", "triangle", "bracket"]
 
 STYLE_DEFAULT = {
     "shape": "cross", "size": 9, "thickness": 2, "gap": 4, "dot": True,
-    "dot_size": 2, "outline": False, "color_mode": "status",
+    "dot_size": 2, "outline": False, "outline_auto": False,
+    "color_mode": "status",
     "color": "#00FF66", "opacity": 100,
 }
 
@@ -176,6 +186,8 @@ PRESETS = {
     "Bold": {"size": 12, "gap": 5, "thickness": 3, "dot": False,
              "outline": True},
     "Long": {"size": 20, "gap": 2, "thickness": 1, "dot": False},
+    "Chevron": {"shape": "chevron", "size": 9, "dot": False},
+    "Brackets": {"shape": "bracket", "size": 10, "thickness": 2, "dot": True},
     "Cyan": {"color_mode": "custom", "color": "#00E5FF", "outline": True},
     "Pink": {"color_mode": "custom", "color": "#FF4FD8", "outline": True},
 }
@@ -192,7 +204,12 @@ DEFAULTS = {
     "display": {"show_fps": False, "toasts": True, "debug_log": True},
     "game": {"only_when_focused": True, "autostart_with_game": False},
     "updates": {"remind": True, "repo": DEFAULT_REPO},
-    "app": {"start_with_windows": False},
+    "app": {"start_with_windows": False, "theme": "dark", "accent": "#3DDC97",
+            "last_seen": "", "wizard_done": False},
+    "hotkeys": {"preset": "F6", "snap": "F7", "toggle": "F8",
+                "recenter": "F9", "quit": "F10"},
+    "pad_toggle": "off",
+    "kind_looks": {},
     "calibration": {},
     "memory": {"last_kind": ""},
 }
@@ -220,6 +237,9 @@ def _num(v, lo, hi, default):
     return max(lo, min(hi, v))
 
 
+KIND_NAMES_KEYS = ("white", "scope", "faint", "warm")
+
+
 def sanitize_style(st):
     """Clamp a crosshair style so a hand-edited file cannot break the overlay."""
     s = dict(STYLE_DEFAULT)
@@ -230,6 +250,7 @@ def sanitize_style(st):
     s["gap"] = int(_num(s["gap"], 0, 30, 4))
     s["dot_size"] = int(_num(s["dot_size"], 1, 10, 2))
     s["opacity"] = int(_num(s["opacity"], 20, 100, 100))
+    s["outline_auto"] = bool(s.get("outline_auto", False))
     s["dot"] = bool(s["dot"])
     s["outline"] = bool(s["outline"])
     s["color_mode"] = "custom" if s["color_mode"] == "custom" else "status"
@@ -251,6 +272,22 @@ def sanitize(d):
     t["fps_cap"] = int(_num(t["fps_cap"], 0, 360, 0))
     for k in ("use_stick", "fast_recheck", "idle_throttle"):
         t[k] = bool(t[k])
+    a = d["app"]
+    a["theme"] = a["theme"] if a["theme"] in ("dark", "light") else "dark"
+    col = str(a.get("accent", ""))
+    if not (len(col) == 7 and col[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in col[1:])):
+        a["accent"] = "#3DDC97"
+    hk = d["hotkeys"]
+    for act in HOTKEY_ACTIONS:
+        if hk.get(act) not in KEY_VK:
+            hk[act] = HOTKEY_DEFAULT[act]
+    if len(set(hk[x] for x in HOTKEY_ACTIONS)) < len(HOTKEY_ACTIONS):
+        d["hotkeys"] = dict(HOTKEY_DEFAULT)         # two actions on one key
+    if d.get("pad_toggle") not in PAD_COMBOS:
+        d["pad_toggle"] = "off"
+    kl = d.get("kind_looks")
+    d["kind_looks"] = ({str(k): str(v) for k, v in kl.items()
+                        if k in KIND_NAMES_KEYS} if isinstance(kl, dict) else {})
     u = d["updates"]
     u["remind"] = bool(u.get("remind", True))
     u["repo"] = str(u.get("repo") or DEFAULT_REPO).strip()[:100]
@@ -269,6 +306,7 @@ class Config:
         self.data = sanitize(_merge(DEFAULTS, {}))
         self.mtime = 0.0
         self.serial = 0          # grows with every load: "style changed" test
+        self.kind_style = None   # temporary look for the current reticle kind
         self.load()
 
     def load(self):
@@ -306,6 +344,17 @@ class Config:
             print(f"settings not saved: {exc}")
             return False
 
+    def style(self):
+        return self.kind_style or self.data["style"]
+
+    def set_kind_look(self, kind):
+        """Switch to the look chosen for this reticle kind (not saved)."""
+        name = self.data["kind_looks"].get(kind)
+        st = self.all_presets().get(name) if name else None
+        if st != self.kind_style:
+            self.kind_style = dict(st) if st else None
+            self.serial += 1
+
     def all_presets(self):
         out = {}
         for name, over in PRESETS.items():
@@ -321,6 +370,7 @@ class Config:
             return False
         self.data["style"] = dict(p)
         self.data["preset"] = name
+        self.kind_style = None
         return self.save()
 
     def cycle_preset(self):
@@ -594,6 +644,14 @@ class Stick:
         elif still(info.dwRpos) and still(info.dwUpos):
             self.axes = ("dwRpos", "dwUpos")
         # otherwise keep Z and R: the fit test throws a wrong pair away
+
+    def buttons(self):
+        """XInput button bits (0 if there is no XInput pad)."""
+        if self.dll is not None and self.slot is not None:
+            st = XINPUT_STATE()
+            if self.dll.XInputGetState(self.slot, ctypes.byref(st)) == 0:
+                return int(st.Gamepad.wButtons)
+        return 0
 
     def read(self):
         """Return the right stick as (x, y), each -1 to 1, or None."""
@@ -1741,7 +1799,8 @@ class Tracker(threading.Thread):
         self.lock = threading.Lock()
         self.state = {"x": cx, "y": cy, "show": True, "fps": 0.0, "ok": False,
                       "color": COLOR_OFF, "paused": False, "status": "starting",
-                      "kind": "", "det_ms": 0.0, "pct": 0.0, "proven": False}
+                      "kind": "", "det_ms": 0.0, "pct": 0.0, "proven": False,
+                      "bright": False}
         self.toasts = []
         self.calib_seconds = calib_seconds
         self.status_path = status_path
@@ -1830,11 +1889,15 @@ class Tracker(threading.Thread):
         frames = 0
         det_sum = 0.0
         t_start = time.perf_counter()
-        prev = {vk: False for vk in HOTKEYS}
+        prev = {}
+        pad_prev = False
         lost_since, last_snap, snaps, shot = None, -99.0, 0, None
         live = {"lead": 0.0, "cap": 0.0, "fast": True, "idle": True,
-                "focus": True}
-        t_cfg = t_cmd = t_game = t_run = t_status = 0.0
+                "focus": True, "keys": {VK_F6: "preset", VK_F7: "snap",
+                                        VK_F8: "toggle", VK_F9: "recenter",
+                                        VK_F10: "quit"},
+                "pad": 0, "auto_out": False}
+        t_cfg = t_cmd = t_game = t_run = t_status = t_pad = 0.0
         running, focused, paused = False, True, False
         pct = 0.0
         t_prev = time.perf_counter()
@@ -1862,6 +1925,10 @@ class Tracker(threading.Thread):
             live["fast"] = bool(t["fast_recheck"])
             live["idle"] = bool(t["idle_throttle"])
             live["focus"] = bool(cfg.data["game"]["only_when_focused"])
+            hk = cfg.data["hotkeys"]
+            live["keys"] = {KEY_VK[hk[a]]: a for a in HOTKEY_ACTIONS}
+            live["pad"] = PAD_COMBOS.get(cfg.data["pad_toggle"], 0)
+            live["auto_out"] = bool(cfg.style().get("outline_auto"))
             self.smooth_on = self.smooth_arg and bool(t["smoothing"])
             fc = 8.0 * (0.0625 ** (t["smooth_strength"] / 100.0))
             for sm in self.smooth:
@@ -1894,27 +1961,37 @@ class Tracker(threading.Thread):
                     if self.quit:
                         break
 
-                for vk in prev:
+                for vk, action in list(live["keys"].items()):
                     now_down = key_down(vk)
-                    if now_down and not prev[vk]:
-                        if vk == VK_F8:
+                    if now_down and not prev.get(vk, True):
+                        if action == "toggle":
                             with self.lock:
                                 self.state["show"] = not self.state["show"]
                                 shown_now = self.state["show"]
                             print("crosshair", "on" if shown_now else "off")
                             self.toast("Crosshair on" if shown_now
                                        else "Crosshair off")
-                        elif vk == VK_F7:
+                        elif action == "snap":
                             self.snap_now = True
                             self.toast("Debug picture saved")
-                        elif vk == VK_F9:
+                        elif action == "recenter":
                             self.recenter = True
                             self.toast("Recentered")
-                        elif vk == VK_F6 and cfg is not None:
+                        elif action == "preset" and cfg is not None:
                             self.toast("Look: " + cfg.cycle_preset())
-                        elif vk == VK_F10:
+                        elif action == "quit":
                             self.quit = True
                     prev[vk] = now_down
+
+                if live["pad"] and self.stick is not None and t_loop - t_pad > 0.05:
+                    t_pad = t_loop
+                    held = (self.stick.buttons() & live["pad"]) == live["pad"]
+                    if held and not pad_prev:
+                        with self.lock:
+                            self.state["show"] = not self.state["show"]
+                            shown_now = self.state["show"]
+                        self.toast("Crosshair on" if shown_now else "Crosshair off")
+                    pad_prev = held
 
                 # only work while the game window has focus
                 if live["focus"] and t_loop - t_game > 0.25:
@@ -1961,6 +2038,12 @@ class Tracker(threading.Thread):
                         stick = self.stick.read()
                     shot = sct.grab(region)
                     frame = np.asarray(shot)
+                    if live["auto_out"] and frames % 12 == 0:
+                        lum = float(frame[::6, ::6, :3].mean())
+                        with self.lock:
+                            was = self.state.get("bright", False)
+                            self.state["bright"] = (lum > 135.0 if not was
+                                                    else lum > 105.0)
                     t0 = time.perf_counter()
                     if det is not None:
                         hit = det.detect(frame, region, last,
@@ -2109,6 +2192,8 @@ class Tracker(threading.Thread):
                         kind_n += 1
                     else:
                         kind_now, kind_n = KIND[0], 0
+                    if kind_n == 5 and cfg is not None:
+                        cfg.set_kind_look(kind_now)
                     if kind_n == 30 and kind_now != kind_told:
                         kind_told = kind_now
                         self.toast(KIND_NAMES.get(kind_now, "Reticle"))
@@ -2258,6 +2343,17 @@ def style_prims(st, s):
     elif shape == "square":
         P += [("line", -a, -a, a, -a), ("line", a, -a, a, a),
               ("line", a, a, -a, a), ("line", -a, a, -a, -a)]
+    elif shape == "chevron":
+        P += [("line", -a, a * 0.6, 0, -a * 0.4), ("line", 0, -a * 0.4, a, a * 0.6)]
+    elif shape == "triangle":
+        P += [("line", 0, -a, a, a * 0.8), ("line", a, a * 0.8, -a, a * 0.8),
+              ("line", -a, a * 0.8, 0, -a)]
+    elif shape == "bracket":
+        e = max(2.0, a * 0.5)
+        for sx_ in (-1, 1):
+            for sy_ in (-1, 1):
+                P += [("line", sx_ * a, sy_ * a, sx_ * (a - e), sy_ * a),
+                      ("line", sx_ * a, sy_ * a, sx_ * a, sy_ * (a - e))]
     if st["dot"] or shape == "dot":
         P.append(("dot", max(1, int(round(st["dot_size"] * s)))))
     return P
@@ -2416,19 +2512,26 @@ def run_overlay(cx, cy, follow, sz, detector=None, verbose=False,
             root.destroy()
             return
         now = time.perf_counter()
-        if seen["serial"] != cfg.serial:
+        s = tracker.snapshot()
+        base = cfg.style()
+        auto_on = bool(base.get("outline_auto") and not base["outline"]
+                       and s.get("bright"))
+        if seen["serial"] != cfg.serial or seen.get("auto") != auto_on:
             seen["serial"] = cfg.serial
-            drawer.rebuild(cfg.data["style"])
+            seen["auto"] = auto_on
+            eff = dict(base)
+            if auto_on:
+                eff["outline"] = True
+            drawer.rebuild(eff)
             seen["last_xy"] = None
-            alpha = cfg.data["style"]["opacity"] / 100.0
+            alpha = base["opacity"] / 100.0
             if alpha != seen["alpha"]:
                 seen["alpha"] = alpha
                 try:
                     root.attributes("-alpha", alpha)
                 except tk.TclError:
                     pass
-        s = tracker.snapshot()
-        st = cfg.data["style"]
+        st = base
         if not s["show"] or s["paused"]:
             drawer.hide()
         else:
