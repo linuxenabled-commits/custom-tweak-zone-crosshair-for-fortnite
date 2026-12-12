@@ -12,6 +12,7 @@ api.github.com, no personal data, off by default).
 """
 
 import base64
+import glob
 import ctypes
 import io
 import json
@@ -1812,6 +1813,10 @@ class App(tk.Tk):
             "Something looks wrong? Start the overlay, do the thing, press this. "
             "It saves 10 debug pictures and zips them up.",
             lambda p: Button(p, "Record", self.record_problem, kind="ghost", h=34))
+        row(c, "Review misses",
+            "Look at the debug pictures, click where the reticle really is, and "
+            "add them to the test set. Next self-check proves the app still gets them.",
+            lambda p: Button(p, "Review", self.review_misses, kind="ghost", h=34))
         row(c, "Debug pictures", "Pictures saved with F7 and when the reticle is lost.",
             lambda p: Button(p, "Open folder", lambda: self.open_dir("snaps"),
                              kind="ghost", h=34))
@@ -1824,6 +1829,79 @@ class App(tk.Tk):
             lambda p: Button(p, "Open folder", lambda: self.open_dir("logs"),
                              kind="ghost", h=34))
         tk.Frame(c, bg=T["card"], height=sc(8)).pack()
+
+    def review_misses(self):
+        files = sorted(glob.glob(os.path.join(APP_DIR, "snaps", "*_small.png")),
+                       reverse=True)
+        lab_dir = os.path.join(APP_DIR, "labeled_frames")
+        lab_file = os.path.join(lab_dir, "labels.json")
+        try:
+            with open(lab_file, encoding="utf-8") as f:
+                labels = json.load(f)
+        except Exception:
+            labels = {}
+        files = [f for f in files if os.path.basename(f) not in labels]
+        if not files:
+            self.snack("No new debug pictures. Press F7 in the game when it is wrong.", 3500)
+            return
+        d = self._dialog("Review misses", 640)
+        st = {"i": 0, "pt": None, "img": None}
+        top = tk.Label(d, text="", bg=T["card"], fg=T["text"], font=F(14, True))
+        top.pack(anchor="w", padx=sc(22), pady=(sc(18), sc(2)))
+        tk.Label(d, text="Click the middle of the game reticle. If there is no "
+                         "reticle in the picture, press 'No reticle'.",
+                 bg=T["card"], fg=T["muted"], font=F(12), wraplength=sc(620),
+                 justify="left").pack(anchor="w", padx=sc(22))
+        cv = tk.Canvas(d, bg="#000000", highlightthickness=0, cursor="crosshair")
+        cv.pack(padx=sc(22), pady=sc(10))
+        bar = tk.Frame(d, bg=T["card"])
+        bar.pack(fill="x", padx=sc(22), pady=(0, sc(18)))
+        ZOOM = 2
+
+        def show():
+            if st["i"] >= len(files):
+                d.destroy()
+                self.snack(f"Saved {len(labels)} labels. Run the self-check to use them.", 4000)
+                return
+            f = files[st["i"]]
+            top.config(text=f"Picture {st['i'] + 1} of {len(files)}: {os.path.basename(f)}")
+            st["img"] = tk.PhotoImage(file=f).zoom(ZOOM)
+            cv.config(width=st["img"].width(), height=st["img"].height())
+            cv.delete("all")
+            cv.create_image(0, 0, anchor="nw", image=st["img"])
+            st["pt"] = None
+
+        def click(e):
+            st["pt"] = (e.x / ZOOM, e.y / ZOOM)
+            cv.delete("mark")
+            cv.create_line(e.x - 12, e.y, e.x + 12, e.y, fill="#FF3B30", width=2, tags="mark")
+            cv.create_line(e.x, e.y - 12, e.x, e.y + 12, fill="#FF3B30", width=2, tags="mark")
+
+        def save(point):
+            f = files[st["i"]]
+            os.makedirs(lab_dir, exist_ok=True)
+            shutil.copy2(f, os.path.join(lab_dir, os.path.basename(f)))
+            labels[os.path.basename(f)] = point
+            with open(lab_file, "w", encoding="utf-8") as fh:
+                json.dump(labels, fh, indent=0)
+            st["i"] += 1
+            show()
+
+        def here():
+            if st["pt"] is None:
+                self.snack("Click the reticle in the picture first")
+                return
+            save([round(st["pt"][0], 1), round(st["pt"][1], 1)])
+
+        cv.bind("<Button-1>", click)
+        Button(bar, "Reticle is here", here, h=36).pack(side="left")
+        Button(bar, "No reticle", lambda: save(None), kind="ghost", h=36).pack(
+            side="left", padx=sc(8))
+        Button(bar, "Skip", lambda: (st.update(i=st["i"] + 1), show()),
+               kind="ghost", h=36).pack(side="left")
+        Button(bar, "Close", d.destroy, kind="ghost", h=36).pack(side="right")
+        show()
+        self._show_dialog(d)
 
     def record_problem(self):
         if not self.running():

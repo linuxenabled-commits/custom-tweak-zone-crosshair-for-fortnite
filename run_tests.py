@@ -121,6 +121,29 @@ def main():
     else:
         report("test shots", True, "folder is empty, skipped")
 
+    # frames you labelled in the app (Tools > Review misses)
+    lab = os.path.join("labeled_frames", "labels.json")
+    if os.path.exists(lab):
+        labels = json.load(open(lab))
+        sz_l = ro.Sizes(1080)
+        good = 0
+        for name, pt in labels.items():
+            fr = frame_of(os.path.join("labeled_frames", name))
+            hit = None
+            for k in range(2):
+                ro.PREV[0] = ""
+                ro.SCOPE_LAST[0] = None
+                ro.CALLS[0] = k
+                hit = ro.find_reticle(fr, sz_l, None, min_score=0.4, free=True, dots=True)
+                if hit:
+                    break
+            if pt is None:
+                good += hit is None
+            elif hit is not None and ((hit[0] - pt[0]) ** 2 + (hit[1] - pt[1]) ** 2) ** 0.5 <= 6:
+                good += 1
+        pct = 100.0 * good / max(1, len(labels))
+        report("your labelled frames", pct >= 90, f"{good} of {len(labels)} ({pct:.0f}%)")
+
     # speed
     code, out = ("", "") if offline else run(["bench_steady.py"])
     m = re.search(r"mean\s+([\d.]+)\s+ms", out)
