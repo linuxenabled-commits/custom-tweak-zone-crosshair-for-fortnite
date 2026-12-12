@@ -1,0 +1,1853 @@
+"""Reticle Overlay: the app window.
+
+A modern control panel for the crosshair overlay (reticle_overlay.py). It
+starts and stops the overlay, shows live numbers, and edits settings.json. The
+overlay reads that file while it runs, so changes show up in the game at once.
+
+Run:  python reticle_app.py      (or double-click ReticleApp.pyw)
+
+Only the standard library, numpy, mss and tkinter are used. Nothing is sent
+off this PC, except the optional "check for updates" button (one request to
+api.github.com, no personal data, off by default).
+"""
+
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import webbrowser
+import zipfile
+import tkinter as tk
+from tkinter import font as tkfont
+from tkinter import messagebox
+
+import reticle_overlay as eng
+
+APP_DIR = eng.APP_DIR
+ENGINE = os.path.join(APP_DIR, "reticle_overlay.py")
+ICON_PNG = os.path.join(APP_DIR, "assets", "reticle.png")
+ICON_ICO = os.path.join(APP_DIR, "assets", "reticle.ico")
+VERSION = eng.VERSION
+NO_WINDOW = 0x08000000
+
+# ------------------------------------------------------------------ theme ---
+T = dict(bg="#0D1117", side="#0A0D12", card="#151B23", card2="#1B232D",
+         line="#2A3340", text="#E6EDF3", muted="#8794A3", accent="#3DDC97",
+         accent_d="#1F7A55", blue="#4C9AFF", warn="#FFC400", bad="#FF5C5C",
+         on_accent="#05140D")
+SCALE = [1.0]
+
+
+def sc(n):
+    return int(round(n * SCALE[0]))
+
+
+def F(size, bold=False):
+    return ("Segoe UI Semibold" if bold else "Segoe UI", -sc(size))
+
+
+def _rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def mix(a, b, t):
+    ra, rb = _rgb(a), _rgb(b)
+    return "#%02x%02x%02x" % tuple(int(round(x + (y - x) * t))
+                                   for x, y in zip(ra, rb))
+
+
+def ease_out(t):
+    return 1 - (1 - t) ** 3
+
+
+def ease_io(t):
+    return 3 * t * t - 2 * t * t * t
+
+
+class Anim:
+    """One running animation per owner: a new one replaces the old one."""
+
+    def __init__(self, widget):
+        self.w = widget
+        self.job = None
+
+    def run(self, ms, step, done=None, ease=ease_out):
+        if self.job is not None:
+            try:
+                self.w.after_cancel(self.job)
+            except Exception:
+                pass
+        t0 = time.perf_counter()
+
+        def tick():
+            try:
+                t = min(1.0, (time.perf_counter() - t0) * 1000.0 / ms)
+                step(ease(t))
+                if t < 1.0:
+                    self.job = self.w.after(10, tick)
+                else:
+                    self.job = None
+                    if done:
+                        done()
+            except tk.TclError:
+                self.job = None
+
+        tick()
+
+
+def rrect(c, x0, y0, x1, y1, r, **kw):
+    r = min(r, (x1 - x0) / 2, (y1 - y0) / 2)
+    pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+           x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+    return c.create_polygon(pts, smooth=True, **kw)
+
+
+# ------------------------------------------------------------- components ---
+
+
+class Button(tk.Canvas):
+    KINDS = {
+        "primary": ("accent", "#58E8AA", "on_accent", None),
+        "ghost": ("card2", "#242E3A", "text", "line"),
+        "danger": ("#3A1D22", "#52262D", "bad", None),
+    }
+
+    def __init__(self, parent, text, command=None, kind="primary", w=None,
+                 h=36, size=13):
+        self.f = tkfont.Font(family="Segoe UI Semibold", size=-sc(size))
+        W = sc(w) if w else self.f.measure(text) + sc(34)
+        super().__init__(parent, width=W, height=sc(h), bg=parent.cget("bg"),
+                         highlightthickness=0, cursor="hand2")
+        self.text, self.cmd, self.kind = text, command, kind
+        self.hv, self.pr, self.off = 0.0, False, False
+        self.an = Anim(self)
+        self.bind("<Enter>", lambda e: self._hover(1.0))
+        self.bind("<Leave>", lambda e: (self._hover(0.0), self._press(False)))
+        self.bind("<ButtonPress-1>", lambda e: self._press(True))
+        self.bind("<ButtonRelease-1>", self._release)
+        self.draw()
+
+    def _hover(self, to):
+        if self.off:
+            return
+        h0 = self.hv
+        self.an.run(140, lambda t: self._set(h0 + (to - h0) * t))
+
+    def _set(self, v):
+        self.hv = v
+        self.draw()
+
+    def _press(self, v):
+        self.pr = v
+        self.draw()
+
+    def _release(self, e):
+        was = self.pr
+        self._press(False)
+        if was and not self.off and 0 <= e.x <= self.winfo_width() \
+                and 0 <= e.y <= self.winfo_height() and self.cmd:
+            self.cmd()
+
+    def set_text(self, text):
+        self.text = text
+        self.draw()
+
+    def set_enabled(self, on):
+        self.off = not on
+        self.config(cursor="hand2" if on else "arrow")
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        base, hov, fg, border = self.KINDS[self.kind]
+        base, hov, fg = T.get(base, base), T.get(hov, hov), T.get(fg, fg)
+        col = mix(base, hov, self.hv)
+        if self.pr:
+            col = mix(col, "#000000", 0.18)
+        if self.off:
+            col, fg = T["card2"], T["muted"]
+        W, H = int(self["width"]), int(self["height"])
+        rrect(self, 1, 1, W - 1, H - 1, sc(9), fill=col,
+              outline=T[border] if border else col)
+        self.create_text(W / 2, H / 2 + (1 if self.pr else 0), text=self.text,
+                         fill=fg, font=self.f)
+
+
+class Toggle(tk.Canvas):
+    def __init__(self, parent, value=False, command=None):
+        super().__init__(parent, width=sc(46), height=sc(26),
+                         bg=parent.cget("bg"), highlightthickness=0,
+                         cursor="hand2")
+        self.value, self.cmd = bool(value), command
+        self.pos = 1.0 if value else 0.0
+        self.an = Anim(self)
+        self.bind("<Button-1>", lambda e: self.set(not self.value, True, True))
+        self.draw()
+
+    def set(self, v, animate=True, fire=False):
+        v = bool(v)
+        changed = v != self.value
+        self.value = v
+        p0, p1 = self.pos, 1.0 if v else 0.0
+        if animate:
+            self.an.run(180, lambda t: self._set(p0 + (p1 - p0) * t),
+                        ease=ease_io)
+        else:
+            self._set(p1)
+        if fire and changed and self.cmd:
+            self.cmd(v)
+
+    def _set(self, p):
+        self.pos = p
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        W, H = sc(46), sc(26)
+        rrect(self, 1, 1, W - 1, H - 1, H / 2,
+              fill=mix("#2B3542", T["accent"], self.pos), outline="")
+        pad = sc(3)
+        d = H - 2 * pad
+        x = pad + self.pos * (W - 2 * pad - d)
+        self.create_oval(x, pad, x + d, pad + d,
+                         fill=mix("#C9D1D9", "#FFFFFF", self.pos), outline="")
+
+
+class Slider(tk.Canvas):
+    def __init__(self, parent, lo, hi, value, step=1, command=None,
+                 release=None, width=250, fmt="{:.0f}"):
+        self.W, self.H = sc(width) + sc(64), sc(30)
+        super().__init__(parent, width=self.W, height=self.H,
+                         bg=parent.cget("bg"), highlightthickness=0,
+                         cursor="hand2")
+        self.lo, self.hi, self.step = lo, hi, step
+        self.val, self.cmd, self.rel, self.fmt = value, command, release, fmt
+        self.tw = sc(width)
+        self.k = 8.0
+        self.an = Anim(self)
+        self.bind("<Button-1>", self._down)
+        self.bind("<B1-Motion>", self._drag)
+        self.bind("<ButtonRelease-1>", self._up)
+        self.bind("<Enter>", lambda e: self._grow(10.0))
+        self.bind("<Leave>", lambda e: self._grow(8.0))
+        self.draw()
+
+    def _grow(self, to):
+        k0 = self.k
+        self.an.run(120, lambda t: self._setk(k0 + (to - k0) * t))
+
+    def _setk(self, k):
+        self.k = k
+        self.draw()
+
+    def set(self, v):
+        self.val = max(self.lo, min(self.hi, v))
+        self.draw()
+
+    def _from_x(self, x):
+        f = (x - sc(10)) / max(1, self.tw - sc(20))
+        v = self.lo + max(0.0, min(1.0, f)) * (self.hi - self.lo)
+        v = round(v / self.step) * self.step
+        return max(self.lo, min(self.hi, v))
+
+    def _down(self, e):
+        self._drag(e)
+
+    def _drag(self, e):
+        v = self._from_x(e.x)
+        if v != self.val:
+            self.val = v
+            self.draw()
+            if self.cmd:
+                self.cmd(v)
+
+    def _up(self, e):
+        if self.rel:
+            self.rel(self.val)
+
+    def draw(self):
+        self.delete("all")
+        y = self.H / 2
+        x0, x1 = sc(10), self.tw - sc(10)
+        f = (self.val - self.lo) / max(1e-9, self.hi - self.lo)
+        xv = x0 + f * (x1 - x0)
+        rrect(self, x0, y - sc(3), x1, y + sc(3), sc(3), fill="#2B3542",
+              outline="")
+        if xv > x0 + 1:
+            rrect(self, x0, y - sc(3), xv, y + sc(3), sc(3), fill=T["accent"],
+                  outline="")
+        k = sc(self.k)
+        self.create_oval(xv - k, y - k, xv + k, y + k, fill="#FFFFFF",
+                         outline=T["accent"], width=sc(2))
+        self.create_text(self.W - sc(2), y, anchor="e",
+                         text=self.fmt.format(self.val), fill=T["text"],
+                         font=F(13, True))
+
+
+class Segmented(tk.Canvas):
+    def __init__(self, parent, options, value, command=None, h=34):
+        self.f = tkfont.Font(family="Segoe UI Semibold", size=-sc(12))
+        self.opts = options
+        self.ws = [self.f.measure(lbl) + sc(26) for _v, lbl in options]
+        self.W, self.H = sum(self.ws) + sc(8), sc(h)
+        super().__init__(parent, width=self.W, height=self.H,
+                         bg=parent.cget("bg"), highlightthickness=0,
+                         cursor="hand2")
+        self.value, self.cmd = value, command
+        self.hx = self._x_of(value)
+        self.hw = self._w_of(value)
+        self.an = Anim(self)
+        self.bind("<Button-1>", self._click)
+        self.draw()
+
+    def _idx(self, v):
+        for i, (val, _l) in enumerate(self.opts):
+            if val == v:
+                return i
+        return None
+
+    def _x_of(self, v):
+        i = self._idx(v)
+        return sc(4) + sum(self.ws[:(i or 0)])
+
+    def _w_of(self, v):
+        i = self._idx(v)
+        return 0 if i is None else self.ws[i]
+
+    def set(self, v, animate=True):
+        self.value = v
+        x0, w0, x1, w1 = self.hx, self.hw, self._x_of(v), self._w_of(v)
+        if animate:
+            self.an.run(220, lambda t: self._mv(x0 + (x1 - x0) * t,
+                                                w0 + (w1 - w0) * t),
+                        ease=ease_io)
+        else:
+            self._mv(x1, w1)
+
+    def _mv(self, x, w):
+        self.hx, self.hw = x, w
+        self.draw()
+
+    def _click(self, e):
+        x = sc(4)
+        for (val, _l), w in zip(self.opts, self.ws):
+            if x <= e.x < x + w:
+                if val != self.value:
+                    self.set(val)
+                    if self.cmd:
+                        self.cmd(val)
+                return
+            x += w
+
+    def draw(self):
+        self.delete("all")
+        rrect(self, 0, 0, self.W, self.H, sc(10), fill=T["card2"],
+              outline=T["line"])
+        if self.hw > 2:
+            rrect(self, self.hx, sc(4), self.hx + self.hw, self.H - sc(4), sc(8),
+                  fill=T["accent_d"], outline="")
+        x = sc(4)
+        for (val, lbl), w in zip(self.opts, self.ws):
+            on = val == self.value
+            self.create_text(x + w / 2, self.H / 2, text=lbl, font=self.f,
+                             fill=T["text"] if on else T["muted"])
+            x += w
+
+
+class ScrollFrame(tk.Frame):
+    def __init__(self, parent):
+        super().__init__(parent, bg=T["bg"])
+        self.cv = tk.Canvas(self, bg=T["bg"], highlightthickness=0)
+        self.cv.pack(fill="both", expand=True)
+        self.inner = tk.Frame(self.cv, bg=T["bg"])
+        self.win = self.cv.create_window(0, 0, window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", lambda e: self.cv.configure(
+            scrollregion=(0, 0, e.width, e.height)))
+        self.cv.bind("<Configure>", lambda e: self.cv.itemconfigure(
+            self.win, width=e.width))
+        self.cv.bind("<Enter>", lambda e: self.cv.bind_all(
+            "<MouseWheel>", self._wheel))
+        self.cv.bind("<Leave>", lambda e: self.cv.unbind_all("<MouseWheel>"))
+        self.y = 0.0
+        self.an = Anim(self.cv)
+
+    def _wheel(self, e):
+        h_in = self.inner.winfo_reqheight()
+        h_cv = self.cv.winfo_height()
+        if h_in <= h_cv:
+            return
+        top = self.cv.canvasy(0)
+        goal = max(0, min(h_in - h_cv, top - e.delta * 0.9))
+        y0 = top
+        self.an.run(160, lambda t: self.cv.yview_moveto(
+            (y0 + (goal - y0) * t) / h_in))
+
+
+def card(parent, title=None, sub=None):
+    f = tk.Frame(parent, bg=T["card"], highlightbackground=T["line"],
+                 highlightthickness=1)
+    f.rows = 0
+    if title:
+        tk.Label(f, text=title, bg=T["card"], fg=T["text"],
+                 font=F(15, True)).pack(anchor="w", padx=sc(18),
+                                        pady=(sc(14), sc(2)))
+    if sub:
+        tk.Label(f, text=sub, bg=T["card"], fg=T["muted"], font=F(12),
+                 wraplength=sc(520), justify="left").pack(
+            anchor="w", padx=sc(18), pady=(0, sc(4)))
+    return f
+
+
+def row(parent, title, desc, factory):
+    if parent.rows or True:
+        tk.Frame(parent, bg=T["line"], height=1).pack(
+            fill="x", padx=sc(18), pady=(sc(8), 0))
+    parent.rows += 1
+    r = tk.Frame(parent, bg=T["card"])
+    r.pack(fill="x", padx=sc(18), pady=sc(8))
+    left = tk.Frame(r, bg=T["card"])
+    left.pack(side="left", fill="x", expand=True)
+    tk.Label(left, text=title, bg=T["card"], fg=T["text"],
+             font=F(13, True)).pack(anchor="w")
+    if desc:
+        tk.Label(left, text=desc, bg=T["card"], fg=T["muted"], font=F(11),
+                 wraplength=sc(360), justify="left").pack(anchor="w")
+    w = factory(r)
+    w.pack(side="right", padx=(sc(12), 0))
+    return w
+
+
+def heading(parent, text, sub=None):
+    f = tk.Frame(parent, bg=T["bg"])
+    tk.Label(f, text=text, bg=T["bg"], fg=T["text"],
+             font=F(26, True)).pack(anchor="w")
+    if sub:
+        tk.Label(f, text=sub, bg=T["bg"], fg=T["muted"], font=F(13)).pack(
+            anchor="w", pady=(sc(2), 0))
+    return f
+
+
+# --------------------------------------------------------- preview scene ---
+
+
+class Scene(tk.Canvas):
+    """A small fake game view: a reticle that strays, and our crosshair on it."""
+
+    def __init__(self, parent, w, h, cfg, zoom=2.0, status_colour=True,
+                 bgcol=None):
+        super().__init__(parent, width=sc(w), height=sc(h),
+                         bg=bgcol or T["card"], highlightthickness=0)
+        self.w, self.h, self.cfg, self.zoom = sc(w), sc(h), cfg, zoom
+        self.status = status_colour
+        self.px = self.py = None
+        for i in range(24):
+            f = i / 23.0
+            col = mix("#4F86D0", "#B7D3F2", f) if i < 15 else mix(
+                "#6F7A93", "#585F78", (i - 15) / 8.0)
+            self.create_rectangle(0, self.h * i / 24.0, self.w,
+                                  self.h * (i + 1) / 24.0 + 1, fill=col,
+                                  outline="")
+        z = zoom
+        self.game = [self.create_oval(0, 0, 0, 0, fill="#FFFFFF", outline="")]
+        for a in (0, 90, 180, 270):
+            self.game.append(self.create_arc(0, 0, 0, 0, start=a + 25,
+                                             extent=40, style="arc",
+                                             outline="#FFFFFF", width=max(1, int(z))))
+        self.dr = eng.Drawer(self, zoom)
+        self.dr.rebuild(cfg.data["style"])
+        self.t0 = time.perf_counter()
+
+    def set_style(self, style):
+        self.dr.rebuild(style)
+
+    def tick(self):
+        t = time.perf_counter() - self.t0
+        z = self.zoom
+        gx = self.w / 2 + math_cos(1.1 * t) * 26 * z
+        gy = self.h / 2 + math_sin(1.7 * t) * 15 * z
+        r = 2.0 * z
+        self.coords(self.game[0], gx - r, gy - r, gx + r, gy + r)
+        R = 9.0 * z
+        for it in self.game[1:]:
+            self.coords(it, gx - R, gy - R, gx + R, gy + R)
+        if self.px is None:
+            self.px, self.py = gx, gy
+        self.px += (gx - self.px) * 0.35
+        self.py += (gy - self.py) * 0.35
+        st = self.cfg.data["style"]
+        col = st["color"] if st["color_mode"] == "custom" else T["accent"]
+        self.dr.draw(self.px, self.py, col)
+
+
+def math_cos(x):
+    import math
+    return math.cos(x)
+
+
+def math_sin(x):
+    import math
+    return math.sin(x)
+
+
+class PresetCard(tk.Canvas):
+    def __init__(self, parent, name, style, selected, command, w=112, h=92):
+        super().__init__(parent, width=sc(w), height=sc(h),
+                         bg=parent.cget("bg"), highlightthickness=0,
+                         cursor="hand2")
+        self.name, self.style, self.sel, self.cmd = name, style, selected, command
+        self.W, self.H = sc(w), sc(h)
+        self.hv = 1.0 if selected else 0.0
+        self.an = Anim(self)
+        self.bind("<Enter>", lambda e: self._to(1.0))
+        self.bind("<Leave>", lambda e: self._to(1.0 if self.sel else 0.0))
+        self.bind("<Button-1>", lambda e: self.cmd(self.name))
+        self.draw()
+
+    def _to(self, v):
+        h0 = self.hv
+        self.an.run(150, lambda t: self._set(h0 + (v - h0) * t))
+
+    def _set(self, v):
+        self.hv = v
+        self.draw()
+
+    def select(self, on):
+        self.sel = on
+        self._to(1.0 if on else 0.0)
+
+    def draw(self):
+        self.delete("all")
+        rrect(self, 1, 1, self.W - 1, self.H - 1, sc(12),
+              fill=mix(T["card2"], "#212B37", self.hv),
+              outline=mix(T["line"], T["accent"], self.hv),
+              width=sc(2) if self.sel else 1)
+        cx, cy = self.W / 2, sc(36)
+        col = (self.style["color"] if self.style["color_mode"] == "custom"
+               else T["accent"])
+        z = 1.5 * SCALE[0]
+        for p in eng.style_prims(self.style, z):
+            if p[0] == "line":
+                if self.style["outline"]:
+                    self.create_line(cx + p[1], cy + p[2], cx + p[3], cy + p[4],
+                                     fill="#000000", width=sc(self.style["thickness"]) + 2,
+                                     capstyle="projecting")
+                self.create_line(cx + p[1], cy + p[2], cx + p[3], cy + p[4],
+                                 fill=col, width=max(1, int(self.style["thickness"] * SCALE[0])),
+                                 capstyle="projecting")
+            elif p[0] == "dot":
+                r = p[1]
+                self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=col,
+                                 outline="")
+            else:
+                r = p[1]
+                self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=col,
+                                 width=max(1, int(self.style["thickness"] * SCALE[0])))
+        self.create_text(self.W / 2, self.H - sc(16), text=self.name,
+                         fill=T["text"] if self.sel else T["muted"],
+                         font=F(12, self.sel))
+
+
+class Nav(tk.Canvas):
+    ITEMS = [("home", "Home"), ("crosshair", "Crosshair"),
+             ("tracking", "Tracking"), ("tools", "Tools"),
+             ("settings", "Settings")]
+
+    def __init__(self, parent, command):
+        self.IH = sc(46)
+        super().__init__(parent, width=sc(196), height=self.IH * len(self.ITEMS),
+                         bg=T["side"], highlightthickness=0, cursor="hand2")
+        self.cmd = command
+        self.cur = "home"
+        self.hy = 0.0
+        self.hov = None
+        self.an = Anim(self)
+        self.bind("<Button-1>", self._click)
+        self.bind("<Motion>", self._motion)
+        self.bind("<Leave>", lambda e: self._motion(None))
+        self.draw()
+
+    def _idx(self, key):
+        return [k for k, _l in self.ITEMS].index(key)
+
+    def select(self, key, animate=True):
+        y0, y1 = self.hy, self._idx(key) * self.IH
+        self.cur = key
+        if animate:
+            self.an.run(260, lambda t: self._sety(y0 + (y1 - y0) * t),
+                        ease=ease_io)
+        else:
+            self._sety(y1)
+
+    def _sety(self, y):
+        self.hy = y
+        self.draw()
+
+    def _motion(self, e):
+        i = None if e is None else int(e.y // self.IH)
+        if i != self.hov:
+            self.hov = i
+            self.draw()
+
+    def _click(self, e):
+        i = int(e.y // self.IH)
+        if 0 <= i < len(self.ITEMS):
+            self.cmd(self.ITEMS[i][0])
+
+    def _icon(self, kind, x, y, col):
+        s = sc(9)
+        w = max(1, sc(2))
+        if kind == "home":
+            self.create_polygon(x - s, y, x, y - s, x + s, y, x + s * 0.7, y,
+                                x + s * 0.7, y + s, x - s * 0.7, y + s,
+                                x - s * 0.7, y, fill="", outline=col, width=w,
+                                joinstyle="round")
+        elif kind == "crosshair":
+            self.create_oval(x - s * .7, y - s * .7, x + s * .7, y + s * .7,
+                             outline=col, width=w)
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                self.create_line(x + dx * s * .3, y + dy * s * .3,
+                                 x + dx * s * 1.1, y + dy * s * 1.1, fill=col,
+                                 width=w)
+        elif kind == "tracking":
+            self.create_line(x - s, y, x - s * .5, y, x - s * .25, y - s,
+                             x + s * .25, y + s, x + s * .5, y, x + s, y,
+                             fill=col, width=w, joinstyle="round")
+        elif kind == "tools":
+            self.create_line(x - s, y + s, x + s * .3, y - s * .3, fill=col,
+                             width=w + 1, capstyle="round")
+            self.create_oval(x, y - s, x + s * 1.1, y + s * .1, outline=col,
+                             width=w)
+        else:
+            self.create_oval(x - s * .55, y - s * .55, x + s * .55, y + s * .55,
+                             outline=col, width=w)
+            import math
+            for k in range(8):
+                a = k * math.pi / 4
+                self.create_line(x + math.cos(a) * s * .8, y + math.sin(a) * s * .8,
+                                 x + math.cos(a) * s * 1.15, y + math.sin(a) * s * 1.15,
+                                 fill=col, width=w + 1, capstyle="round")
+
+    def draw(self):
+        self.delete("all")
+        rrect(self, sc(8), self.hy + sc(5), sc(188), self.hy + self.IH - sc(5),
+              sc(10), fill=T["card2"], outline="")
+        rrect(self, sc(8), self.hy + sc(14), sc(11), self.hy + self.IH - sc(14),
+              sc(2), fill=T["accent"], outline="")
+        for i, (key, label) in enumerate(self.ITEMS):
+            y = i * self.IH + self.IH / 2
+            on = key == self.cur
+            col = T["accent"] if on else (T["text"] if self.hov == i else T["muted"])
+            self._icon(key, sc(32), y, col)
+            self.create_text(sc(54), y, anchor="w", text=label, fill=col,
+                             font=F(14, on))
+
+
+# --------------------------------------------------------------- helpers ---
+
+
+def python_exe(windowless=False):
+    exe = sys.executable
+    low = exe.lower()
+    if windowless:
+        if low.endswith("python.exe"):
+            cand = exe[:-10] + "pythonw.exe"
+            return cand if os.path.exists(cand) else exe
+        return exe
+    if low.endswith("pythonw.exe"):
+        cand = exe[:-11] + "python.exe"
+        return cand if os.path.exists(cand) else exe
+    return exe
+
+
+def make_shortcut(lnk, target, args, workdir, icon):
+    """Create a Windows shortcut with PowerShell (no extra package needed)."""
+    def q(s):
+        return str(s).replace("'", "''")
+    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
+          "$s.TargetPath='%s';$s.Arguments='%s';$s.WorkingDirectory='%s';"
+          "$s.IconLocation='%s';$s.Save()"
+          % (q(lnk), q(target), q(args), q(workdir), q(icon)))
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive",
+                        "-Command", ps], creationflags=NO_WINDOW,
+                       capture_output=True, timeout=30)
+    return r.returncode == 0 and os.path.exists(lnk)
+
+
+def startup_folder():
+    return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows",
+                        "Start Menu", "Programs", "Startup")
+
+
+def desktop_folder():
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive",
+                            "-Command",
+                            "[Environment]::GetFolderPath('Desktop')"],
+                           capture_output=True, text=True, timeout=20,
+                           creationflags=NO_WINDOW)
+        p = r.stdout.strip()
+        return p if p else os.path.join(os.path.expanduser("~"), "Desktop")
+    except Exception:
+        return os.path.join(os.path.expanduser("~"), "Desktop")
+
+
+APP_LNK = "Reticle Overlay.lnk"
+
+
+def app_shortcut(folder):
+    launcher = os.path.join(APP_DIR, "ReticleApp.pyw")
+    return make_shortcut(os.path.join(folder, APP_LNK),
+                         python_exe(windowless=True), f'"{launcher}"', APP_DIR,
+                         ICON_ICO)
+
+
+def newer(latest, current):
+    def parts(v):
+        out = []
+        for p in v.strip().lstrip("vV").split("."):
+            digits = "".join(ch for ch in p if ch.isdigit())
+            out.append(int(digits) if digits else 0)
+        return out
+    return parts(latest) > parts(current)
+
+
+def check_updates(repo, timeout=6):
+    """Ask GitHub for the latest release. Returns (version, url) or an error."""
+    if "/" not in repo:
+        return None, "Enter the repository as owner/name first."
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/releases/latest",
+        headers={"User-Agent": "ReticleOverlay-update-check",
+                 "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.load(r)
+        return (data.get("tag_name", ""), data.get("html_url", "")), None
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None, "No release found (is the repository public, with a release?)."
+        return None, f"GitHub answered {exc.code}."
+    except Exception as exc:
+        return None, f"Could not reach GitHub ({type(exc).__name__})."
+
+
+def make_report(cfg):
+    """Zip the newest log, trace, pictures and settings. Stays on this PC."""
+    folder = os.path.join(APP_DIR, "reports")
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, time.strftime("reticle_report_%Y%m%d_%H%M%S.zip"))
+    snaps = os.path.join(APP_DIR, "snaps")
+    logs = os.path.join(APP_DIR, "logs")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in ("settings.json", "reticle_log.txt", "reticle_trace.csv"):
+            p = os.path.join(APP_DIR, name)
+            if os.path.exists(p):
+                z.write(p, name)
+        if not os.path.exists(os.path.join(APP_DIR, "reticle_log.txt")) \
+                and os.path.isdir(logs):
+            for ext in ("_reticle_log.txt", "_reticle_trace.csv"):
+                files = sorted(f for f in os.listdir(logs) if f.endswith(ext))
+                if files:
+                    z.write(os.path.join(logs, files[-1]), files[-1])
+        if os.path.isdir(snaps):
+            pics = sorted((f for f in os.listdir(snaps) if f.endswith(".png")),
+                          key=lambda f: os.path.getmtime(os.path.join(snaps, f)))
+            for f in pics[-24:]:
+                z.write(os.path.join(snaps, f), "snaps/" + f)
+        try:
+            sw, sh = eng.user32.GetSystemMetrics(0), eng.user32.GetSystemMetrics(1)
+        except Exception:
+            sw = sh = 0
+        z.writestr("system.txt",
+                   f"version {VERSION}\npython {sys.version}\n"
+                   f"screen {sw}x{sh}\nplatform {sys.platform}\n"
+                   f"time {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+    return out
+
+
+# ------------------------------------------------------------------- app ---
+
+
+class App(tk.Tk):
+    def __init__(self, shots=None):
+        super().__init__()
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "ReticleOverlay.App")
+        except Exception:
+            pass
+        SCALE[0] = max(1.0, self.winfo_fpixels("1i") / 96.0)
+        self.cfg = eng.Config()
+        self.title("Reticle Overlay")
+        self.configure(bg=T["bg"])
+        self.geometry(f"{sc(1060)}x{sc(720)}")
+        self.minsize(sc(960), sc(640))
+        try:
+            self.iconphoto(True, tk.PhotoImage(file=ICON_PNG))
+            self.iconbitmap(ICON_ICO)
+        except Exception:
+            pass
+        self.dark_titlebar()
+
+        self.proc = None
+        self.status = None
+        self.page_name = None
+        self.pages = {}
+        self.save_job = None
+        self.restart_job = None
+        self.auto_started = False
+        self.manual_stop = False
+        self.game_now = False
+        self.resume_after_calib = False
+        self.snack_job = None
+        self.anim_targets = {}
+        self.anim_vals = {}
+        self.scenes = []
+        self.stopping_since = None
+        self.update_info = None
+
+        side = tk.Frame(self, bg=T["side"], width=sc(212))
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        logo = tk.Frame(side, bg=T["side"])
+        logo.pack(anchor="w", padx=sc(18), pady=(sc(20), sc(18)))
+        try:
+            self.logo_img = tk.PhotoImage(file=ICON_PNG).subsample(6, 6)
+            tk.Label(logo, image=self.logo_img, bg=T["side"]).pack(side="left")
+        except Exception:
+            pass
+        tl = tk.Frame(logo, bg=T["side"])
+        tl.pack(side="left", padx=sc(10))
+        tk.Label(tl, text="Reticle", bg=T["side"], fg=T["text"],
+                 font=F(17, True)).pack(anchor="w")
+        tk.Label(tl, text="Overlay", bg=T["side"], fg=T["accent"],
+                 font=F(13, True)).pack(anchor="w")
+        self.nav = Nav(side, self.show_page)
+        self.nav.pack(padx=sc(8))
+        self.side_status = tk.Label(side, text="", bg=T["side"], fg=T["muted"],
+                                    font=F(11), justify="left")
+        self.side_status.pack(side="bottom", anchor="w", padx=sc(18),
+                              pady=sc(16))
+        self.update_btn = None
+        tk.Label(side, text=f"v{VERSION}", bg=T["side"], fg=T["muted"],
+                 font=F(11)).pack(side="bottom", anchor="w", padx=sc(18))
+
+        self.content = tk.Frame(self, bg=T["bg"])
+        self.content.pack(side="left", fill="both", expand=True)
+        self.builders = {"home": self.build_home, "crosshair": self.build_crosshair,
+                         "tracking": self.build_tracking, "tools": self.build_tools,
+                         "settings": self.build_settings}
+        self.snack_lbl = tk.Label(self, text="", bg=T["card2"], fg=T["text"],
+                                  font=F(13, True), padx=sc(18), pady=sc(10),
+                                  highlightbackground=T["accent"],
+                                  highlightthickness=1)
+
+        self.show_page("home", animate=False)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.after(200, self.poll)
+        self.after(30, self.ticker)
+        if self.cfg.data["updates"]["check_on_start"] and \
+                self.cfg.data["updates"]["repo"]:
+            self.after(1500, self.do_update_check)
+        if shots:
+            self.after(900, lambda: self.take_shots(shots))
+
+    # ---- window chrome
+    def dark_titlebar(self):
+        try:
+            self.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
+            for attr, val in ((20, 1), (19, 1), (35, 0x0017110D),
+                              (34, 0x0017110D), (36, 0x00F3EDE6)):
+                v = ctypes.c_int(val)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(v), 4)
+        except Exception:
+            pass
+
+    def snack(self, text, ms=2200):
+        self.snack_lbl.config(text=text)
+        self.snack_lbl.update_idletasks()
+        w, h = self.snack_lbl.winfo_reqwidth(), self.snack_lbl.winfo_reqheight()
+        W, H = self.winfo_width(), self.winfo_height()
+        x = W - w - sc(24)
+        y0, y1 = H + 4, H - h - sc(24)
+        self.snack_lbl.place(x=x, y=y0)
+        self.snack_lbl.lift()
+        an = getattr(self, "_snack_an", None)
+        if an is None:
+            an = self._snack_an = Anim(self)
+        an.run(240, lambda t: self.snack_lbl.place(x=x, y=int(y0 + (y1 - y0) * t)))
+        if self.snack_job:
+            self.after_cancel(self.snack_job)
+
+        def hide():
+            an.run(200, lambda t: self.snack_lbl.place(
+                x=x, y=int(y1 + (y0 - y1) * t)),
+                done=self.snack_lbl.place_forget, ease=ease_io)
+        self.snack_job = self.after(ms, hide)
+
+    # ---- pages
+    def show_page(self, name, animate=True):
+        if name == self.page_name:
+            return
+        old = self.pages.get(self.page_name)
+        if name not in self.pages:
+            sf = ScrollFrame(self.content)
+            self.builders[name](sf.inner)
+            self.pages[name] = sf
+        new = self.pages[name]
+        self.page_name = name
+        self.nav.select(name, animate)
+        self.scenes = [s for s in self.scenes if s.winfo_exists()]
+        new.lift()
+        if animate:
+            new.place(x=sc(34), y=0, relwidth=1, relheight=1)
+            if old is not None:
+                self.after(60, old.place_forget)
+            Anim(new).run(240, lambda t: new.place(
+                x=int(sc(34) * (1 - t)), y=0, relwidth=1, relheight=1))
+        else:
+            new.place(x=0, y=0, relwidth=1, relheight=1)
+            if old is not None:
+                old.place_forget()
+
+    def pad(self, parent):
+        wrap = tk.Frame(parent, bg=T["bg"])
+        wrap.pack(fill="both", expand=True, padx=sc(30), pady=sc(24))
+        return wrap
+
+    # ---- settings helpers
+    def cget_(self, *path):
+        d = self.cfg.data
+        for k in path:
+            d = d[k]
+        return d
+
+    def cset(self, path, value, restart=False):
+        d = self.cfg.data
+        for k in path[:-1]:
+            d = d[k]
+        d[path[-1]] = value
+        self.save_soon()
+        if restart:
+            self.restart_soon()
+
+    def save_soon(self):
+        if self.save_job:
+            self.after_cancel(self.save_job)
+        self.save_job = self.after(150, self._save)
+
+    def _save(self):
+        self.save_job = None
+        self.cfg.save()
+
+    def restart_soon(self):
+        if not self.running():
+            return
+        if self.restart_job:
+            self.after_cancel(self.restart_job)
+        self.restart_job = self.after(900, self._restart)
+
+    def _restart(self):
+        self.restart_job = None
+        if self.running():
+            self.snack("Applying: restarting the overlay")
+            self.stop_engine(then_start=True)
+
+    def style_set(self, **kw):
+        st = self.cfg.data["style"]
+        st.update(kw)
+        self.cfg.data["style"] = eng.sanitize_style(st)
+        self.cfg.data["preset"] = self.matching_preset() or "Custom"
+        self.save_soon()
+        self.refresh_crosshair()
+
+    def matching_preset(self):
+        cur = self.cfg.data["style"]
+        for name, st in self.cfg.all_presets().items():
+            if st == cur:
+                return name
+        return None
+
+    # ---- engine control
+    def status_fresh(self):
+        try:
+            with open(eng.STATUS_PATH, "r", encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            return None
+        return d if time.time() - d.get("time", 0) < 2.5 else None
+
+    def running(self):
+        return self.status is not None or (
+            self.proc is not None and self.proc.poll() is None)
+
+    def start_engine(self, extra=()):
+        if self.running():
+            return
+        args = [python_exe(), ENGINE, "--status"]
+        if self.cfg.data["display"]["debug_log"]:
+            args.append("--log")
+        args += list(extra)
+        try:
+            self.proc = subprocess.Popen(
+                args, cwd=APP_DIR, creationflags=NO_WINDOW,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+        except Exception as exc:
+            messagebox.showerror("Reticle Overlay", f"Could not start: {exc}")
+
+    def stop_engine(self, then_start=False):
+        try:
+            with open(eng.STOP_PATH, "w") as f:
+                f.write("stop")
+        except OSError:
+            pass
+        self.stopping_since = time.time()
+        self.then_start = then_start
+
+    def toggle_engine(self):
+        if self.running():
+            self.manual_stop = True
+            self.auto_started = False
+            self.stop_engine()
+        else:
+            self.manual_stop = False
+            self.start_engine()
+
+    def send_cmd(self, word):
+        try:
+            with open(eng.CMD_PATH, "w") as f:
+                f.write(word)
+        except OSError:
+            pass
+
+    # ---- poll loop
+    def poll(self):
+        try:
+            self.status = self.status_fresh()
+            if self.cfg.reload_if_changed():
+                self.on_settings_changed()
+            alive = self.proc is not None and self.proc.poll() is None
+            if self.proc is not None and not alive:
+                code = self.proc.returncode
+                self.proc = None
+                if code == 3:
+                    self.snack("The overlay is already running")
+            if self.stopping_since is not None:
+                if not self.running():
+                    self.stopping_since = None
+                    if getattr(self, "then_start", False):
+                        self.then_start = False
+                        self.start_engine()
+                    elif self.resume_after_calib:
+                        self.resume_after_calib = False
+                        self.start_engine()
+                elif time.time() - self.stopping_since > 4.0 and self.proc:
+                    self.proc.terminate()
+                    self.stopping_since = None
+            if self.resume_after_calib and self.stopping_since is None \
+                    and not self.running() and self.proc is None:
+                self.resume_after_calib = False
+                self.start_engine()
+            self.game_watch()
+            self.update_home()
+        except tk.TclError:
+            return
+        self.after(350, self.poll)
+
+    def game_watch(self):
+        now = time.time()
+        if now - getattr(self, "_gw", 0) < 3.0:
+            return
+        self._gw = now
+        g = eng.game_running()
+        if g and not self.game_now:
+            self.manual_stop = False
+            if self.cfg.data["game"]["autostart_with_game"] and not self.running():
+                self.auto_started = True
+                self.start_engine()
+                self.snack("Fortnite detected: overlay started")
+        if not g and self.game_now:
+            if self.auto_started and self.running():
+                self.auto_started = False
+                self.stop_engine()
+                self.snack("Fortnite closed: overlay stopped")
+        self.game_now = g
+
+    def on_settings_changed(self):
+        for name, sf in list(self.pages.items()):
+            if name == "crosshair":
+                self.refresh_crosshair()
+        self.pages_stale = True
+
+    # ---- animation ticker (numbers, dots, previews)
+    def ticker(self):
+        try:
+            for key, tgt in self.anim_targets.items():
+                cur = self.anim_vals.get(key, tgt)
+                self.anim_vals[key] = cur + (tgt - cur) * 0.22
+            self.paint_home()
+            for s in self.scenes:
+                if s.winfo_ismapped():
+                    s.tick()
+        except tk.TclError:
+            return
+        self.after(16, self.ticker)
+
+    # ---- HOME
+    def build_home(self, parent):
+        wrap = self.pad(parent)
+        heading(wrap, "Home", "Start the overlay and watch it work.").pack(
+            anchor="w", pady=(0, sc(16)))
+
+        hero = card(wrap)
+        hero.pack(fill="x")
+        hr = tk.Frame(hero, bg=T["card"])
+        hr.pack(fill="x", padx=sc(22), pady=sc(20))
+        self.dot = tk.Canvas(hr, width=sc(30), height=sc(30), bg=T["card"],
+                             highlightthickness=0)
+        self.dot.pack(side="left")
+        mid = tk.Frame(hr, bg=T["card"])
+        mid.pack(side="left", padx=sc(14), fill="x", expand=True)
+        self.h_title = tk.Label(mid, text="Stopped", bg=T["card"], fg=T["text"],
+                                font=F(24, True))
+        self.h_title.pack(anchor="w")
+        self.h_sub = tk.Label(mid, text="", bg=T["card"], fg=T["muted"],
+                              font=F(13), justify="left")
+        self.h_sub.pack(anchor="w")
+        self.h_btn = Button(hr, "Start overlay", self.toggle_engine, w=160, h=46,
+                            size=15)
+        self.h_btn.pack(side="right")
+
+        tiles = tk.Frame(wrap, bg=T["bg"])
+        tiles.pack(fill="x", pady=sc(14))
+        self.tiles = {}
+        for i, (key, label) in enumerate((("fps", "Frames per second"),
+                                          ("ms", "Detect time"),
+                                          ("pct", "Tracking quality"),
+                                          ("sync", "Stick sync"))):
+            tiles.columnconfigure(i, weight=1, uniform="t")
+            c = card(tiles)
+            c.grid(row=0, column=i, sticky="nsew",
+                   padx=(0 if i == 0 else sc(7), 0 if i == 3 else sc(7)))
+            tk.Label(c, text=label, bg=T["card"], fg=T["muted"],
+                     font=F(12)).pack(anchor="w", padx=sc(16), pady=(sc(14), 0))
+            v = tk.Label(c, text="-", bg=T["card"], fg=T["text"], font=F(28, True))
+            v.pack(anchor="w", padx=sc(16), pady=(0, sc(4)))
+            bar = tk.Canvas(c, height=sc(5), bg=T["card"], highlightthickness=0)
+            bar.pack(fill="x", padx=sc(16), pady=(0, sc(14)))
+            self.tiles[key] = (v, bar)
+
+        cols = tk.Frame(wrap, bg=T["bg"])
+        cols.pack(fill="x")
+        cols.columnconfigure(0, weight=3, uniform="c")
+        cols.columnconfigure(1, weight=2, uniform="c")
+        left = card(cols, "Your crosshair")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, sc(7)))
+        sc_ = Scene(left, 360, 170, self.cfg, zoom=1.6)
+        sc_.pack(padx=sc(18), pady=(sc(8), sc(8)))
+        self.scenes.append(sc_)
+        bt = tk.Frame(left, bg=T["card"])
+        bt.pack(fill="x", padx=sc(18), pady=(0, sc(16)))
+        self.h_look = tk.Label(bt, text="", bg=T["card"], fg=T["muted"],
+                               font=F(12))
+        self.h_look.pack(side="left")
+        Button(bt, "Customize", lambda: self.show_page("crosshair"),
+               kind="ghost", h=32, size=12).pack(side="right")
+
+        right = card(cols, "Hotkeys", "Work while the game has focus.")
+        right.grid(row=0, column=1, sticky="nsew", padx=(sc(7), 0))
+        for k, d in (("F6", "next look"), ("F7", "save debug picture"),
+                     ("F8", "crosshair on / off"), ("F9", "recenter"),
+                     ("F10", "quit the overlay")):
+            r = tk.Frame(right, bg=T["card"])
+            r.pack(fill="x", padx=sc(18), pady=sc(4))
+            tk.Label(r, text=k, bg=T["card2"], fg=T["accent"], font=F(12, True),
+                     width=4, pady=sc(2)).pack(side="left")
+            tk.Label(r, text=d, bg=T["card"], fg=T["text"], font=F(13)).pack(
+                side="left", padx=sc(10))
+        tk.Frame(right, bg=T["card"], height=sc(10)).pack()
+
+        info = card(wrap, "Game")
+        info.pack(fill="x", pady=(sc(14), 0))
+        self.h_game = tk.Label(info, text="", bg=T["card"], fg=T["muted"],
+                               font=F(13), justify="left")
+        self.h_game.pack(anchor="w", padx=sc(18), pady=(0, sc(4)))
+        self.h_tip = tk.Label(
+            info, bg=T["card"], fg=T["muted"], font=F(12), justify="left",
+            wraplength=sc(700),
+            text="Tip: keep the game reticle ON and use windowed or borderless "
+                 "mode. Not for ranked or tournaments.")
+        self.h_tip.pack(anchor="w", padx=sc(18), pady=(0, sc(14)))
+
+    def update_home(self):
+        if "home" not in self.pages:
+            return
+        st = self.status
+        starting = st is None and self.proc is not None and self.proc.poll() is None
+        stopping = self.stopping_since is not None
+        names = {"tracking": ("Tracking", T["accent"]),
+                 "lost": ("Looking for the reticle", T["warn"]),
+                 "resting": ("Resting (no reticle on screen)", T["muted"]),
+                 "paused": ("Paused", T["blue"]),
+                 "calibrating": ("Calibrating the stick", T["blue"]),
+                 "starting": ("Starting", T["warn"])}
+        if st is None:
+            title, col = ("Starting" if starting else "Stopped",
+                          T["warn"] if starting else T["muted"])
+            sub = ("Loading the detector..." if starting else
+                   "Press Start. Open Fortnite in windowed or borderless mode.")
+        else:
+            title, col = names.get(st.get("status"), ("Running", T["accent"]))
+            bits = []
+            if st.get("status") == "paused":
+                bits.append("Fortnite is not the active window.")
+            if st.get("kind"):
+                bits.append(eng.KIND_NAMES.get(st["kind"], "Reticle") + " found")
+            bits.append("stick sync ready" if st.get("proven") else
+                        "learning your stick" if self.cget_("tracking", "use_stick")
+                        else "stick sync off")
+            sub = " · ".join(bits)
+        if stopping:
+            title, col = "Stopping", T["warn"]
+        self.h_title.config(text=title, fg=col if col != T["muted"] else T["text"])
+        self.h_sub.config(text=sub)
+        self.dot_col = col
+        self.h_btn.set_text("Stop overlay" if self.running() and not stopping
+                            else "Start overlay")
+        self.h_btn.kind = "danger" if self.running() and not stopping else "primary"
+        self.h_btn.draw()
+        self.h_btn.set_enabled(not stopping and not starting)
+        self.anim_targets["fps"] = (st or {}).get("fps", 0.0)
+        self.anim_targets["ms"] = (st or {}).get("det_ms", 0.0)
+        self.anim_targets["pct"] = (st or {}).get("pct", 0.0) * 100.0
+        if st is None:
+            self.tile_sync = ("-", T["muted"])
+        elif not self.cget_("tracking", "use_stick"):
+            self.tile_sync = ("Off", T["muted"])
+        elif st.get("proven"):
+            self.tile_sync = ("Ready", T["accent"])
+        else:
+            self.tile_sync = ("Learning", T["warn"])
+        g = self.game_now
+        self.h_game.config(
+            text=("Fortnite is running." if g else "Fortnite is not running.")
+            + ("  Overlay starts by itself." if self.cfg.data["game"]["autostart_with_game"] else ""),
+            fg=T["accent"] if g else T["muted"])
+        self.h_look.config(text="Look: " + self.cfg.data["preset"])
+        n = "Overlay running" if self.running() else "Overlay stopped"
+        self.side_status.config(text="● " + n,
+                                fg=T["accent"] if self.running() else T["muted"])
+
+    def paint_home(self):
+        if "home" not in self.pages or not hasattr(self, "dot"):
+            return
+        col = getattr(self, "dot_col", T["muted"])
+        c = self.dot
+        c.delete("all")
+        t = time.perf_counter()
+        import math
+        live = self.running()
+        pulse = (math.sin(t * 3.0) * 0.5 + 0.5) if live else 0.0
+        r0 = sc(7)
+        c.create_oval(sc(15) - r0 - pulse * sc(7), sc(15) - r0 - pulse * sc(7),
+                      sc(15) + r0 + pulse * sc(7), sc(15) + r0 + pulse * sc(7),
+                      fill=mix(T["card"], col, 0.25 - 0.18 * pulse), outline="")
+        c.create_oval(sc(15) - r0, sc(15) - r0, sc(15) + r0, sc(15) + r0,
+                      fill=col, outline="")
+        vals = self.anim_vals
+        for key, (lbl, bar) in self.tiles.items():
+            if key == "fps":
+                lbl.config(text="%d" % round(vals.get("fps", 0)) if self.running() else "-")
+                frac = min(1.0, vals.get("fps", 0) / 144.0)
+                colb = T["accent"]
+            elif key == "ms":
+                lbl.config(text=("%.1f ms" % vals.get("ms", 0)) if self.running() else "-")
+                frac = min(1.0, vals.get("ms", 0) / 30.0)
+                colb = T["accent"] if vals.get("ms", 0) < 16 else T["warn"]
+            elif key == "pct":
+                lbl.config(text=("%d%%" % round(vals.get("pct", 0))) if self.running() else "-")
+                frac = vals.get("pct", 0) / 100.0
+                colb = T["accent"] if frac > 0.6 else T["warn"]
+            else:
+                text, colb = getattr(self, "tile_sync", ("-", T["muted"]))
+                lbl.config(text=text)
+                frac = 1.0 if text == "Ready" else 0.35 if text == "Learning" else 0.0
+            bar.delete("all")
+            w = bar.winfo_width()
+            rrect(bar, 0, 0, w, sc(5), sc(3), fill="#2B3542", outline="")
+            if frac > 0.01:
+                rrect(bar, 0, 0, max(sc(6), w * frac), sc(5), sc(3), fill=colb,
+                      outline="")
+
+    # ---- CROSSHAIR
+    def build_crosshair(self, parent):
+        wrap = self.pad(parent)
+        heading(wrap, "Crosshair",
+                "Pick a look or build your own. It updates in the game at once."
+                ).pack(anchor="w", pady=(0, sc(16)))
+        pv = card(wrap)
+        pv.pack(fill="x")
+        self.scene = Scene(pv, 700, 230, self.cfg, zoom=2.4, bgcol=T["card"])
+        self.scene.pack(padx=sc(18), pady=sc(18))
+        self.scenes.append(self.scene)
+        tk.Label(pv, text="Preview: the white ring is the game reticle drifting "
+                          "like Tweak Zone; your crosshair follows it.",
+                 bg=T["card"], fg=T["muted"], font=F(12)).pack(
+            anchor="w", padx=sc(18), pady=(0, sc(14)))
+
+        cols = tk.Frame(wrap, bg=T["bg"])
+        cols.pack(fill="x", pady=sc(14))
+        cols.columnconfigure(0, weight=1, uniform="x")
+        cols.columnconfigure(1, weight=1, uniform="x")
+        st = self.cfg.data["style"]
+        a = card(cols, "Shape")
+        a.grid(row=0, column=0, sticky="nsew", padx=(0, sc(7)))
+        self.ctl = {}
+        shapes = [("cross", "Cross"), ("t", "T"), ("x", "X"), ("dot", "Dot"),
+                  ("circle", "Ring"), ("diamond", "Diamond"), ("square", "Box")]
+        sg = tk.Frame(a, bg=T["card"])
+        sg.pack(anchor="w", padx=sc(18), pady=(sc(8), sc(6)))
+        self.ctl["shape"] = Segmented(sg, shapes[:4], st["shape"] if st["shape"] in
+                                      [s for s, _ in shapes[:4]] else "-",
+                                      lambda v: self.style_set(shape=v), h=32)
+        self.ctl["shape"].pack(anchor="w")
+        sg2 = tk.Frame(a, bg=T["card"])
+        sg2.pack(anchor="w", padx=sc(18), pady=(0, sc(6)))
+        self.ctl["shape2"] = Segmented(sg2, shapes[4:], st["shape"] if st["shape"] in
+                                       [s for s, _ in shapes[4:]] else "-",
+                                       lambda v: self.style_set(shape=v), h=32)
+        self.ctl["shape2"].pack(anchor="w")
+        for key, lbl, lo, hi in (("size", "Size", 2, 40), ("thickness", "Thickness", 1, 8),
+                                 ("gap", "Center gap", 0, 20),
+                                 ("dot_size", "Dot size", 1, 8)):
+            self.ctl[key] = row(a, lbl, None, lambda p, k=key, l=lo, h=hi: Slider(
+                p, l, h, st[k], 1, lambda v, k=k: self.style_set(**{k: int(v)}),
+                width=150))
+        self.ctl["dot"] = row(a, "Center dot", None, lambda p: Toggle(
+            p, st["dot"], lambda v: self.style_set(dot=v)))
+        tk.Frame(a, bg=T["card"], height=sc(8)).pack()
+
+        b = card(cols, "Color and style")
+        b.grid(row=0, column=1, sticky="nsew", padx=(sc(7), 0))
+        mg = tk.Frame(b, bg=T["card"])
+        mg.pack(anchor="w", padx=sc(18), pady=(sc(8), sc(2)))
+        self.ctl["mode"] = Segmented(mg, [("status", "Status colors"), ("custom", "Custom color")],
+                                     st["color_mode"],
+                                     lambda v: self.style_set(color_mode=v), h=32)
+        self.ctl["mode"].pack(anchor="w")
+        tk.Label(b, text="Status colors: green = locked, yellow = learning, red = lost.",
+                 bg=T["card"], fg=T["muted"], font=F(11)).pack(
+            anchor="w", padx=sc(18), pady=(0, sc(4)))
+        sw = tk.Frame(b, bg=T["card"])
+        sw.pack(anchor="w", padx=sc(18), pady=(sc(4), sc(4)))
+        for col in ("#00FF66", "#00E5FF", "#FF4FD8", "#FFE600", "#FF3B30",
+                    "#FFFFFF", "#8A5CFF", "#FF9F0A"):
+            c = tk.Canvas(sw, width=sc(28), height=sc(28), bg=T["card"],
+                          highlightthickness=0, cursor="hand2")
+            c.create_oval(2, 2, sc(26), sc(26), fill=col, outline=T["line"])
+            c.bind("<Button-1>", lambda e, col=col: self.pick_color(col))
+            c.pack(side="left", padx=sc(3))
+        hx = tk.Frame(b, bg=T["card"])
+        hx.pack(anchor="w", padx=sc(18), pady=(sc(2), sc(6)))
+        tk.Label(hx, text="Hex", bg=T["card"], fg=T["muted"], font=F(12)).pack(
+            side="left")
+        self.hex = tk.Entry(hx, width=9, bg=T["card2"], fg=T["text"],
+                            insertbackground=T["text"], relief="flat",
+                            font=F(13), highlightthickness=1,
+                            highlightbackground=T["line"],
+                            highlightcolor=T["accent"])
+        self.hex.insert(0, st["color"])
+        self.hex.pack(side="left", padx=sc(8), ipady=sc(3))
+        self.hex.bind("<Return>", lambda e: self.pick_color(self.hex.get()))
+        self.ctl["outline"] = row(b, "Black outline", "Easier to see on bright scenes.",
+                                  lambda p: Toggle(p, st["outline"],
+                                                   lambda v: self.style_set(outline=v)))
+        self.ctl["opacity"] = row(b, "Opacity", None, lambda p: Slider(
+            p, 20, 100, st["opacity"], 5,
+            lambda v: self.style_set(opacity=int(v)), width=150, fmt="{:.0f}%"))
+        tk.Frame(b, bg=T["card"], height=sc(8)).pack()
+
+        self.pbox = card(wrap, "Looks", "Click one to use it. Press F6 in the game to cycle.")
+        self.pbox.pack(fill="x")
+        self.pgrid = tk.Frame(self.pbox, bg=T["card"])
+        self.pgrid.pack(anchor="w", padx=sc(14), pady=(sc(8), sc(6)))
+        self.build_presets()
+        sv = tk.Frame(self.pbox, bg=T["card"])
+        sv.pack(fill="x", padx=sc(18), pady=(sc(4), sc(16)))
+        self.pname = tk.Entry(sv, width=18, bg=T["card2"], fg=T["text"],
+                              insertbackground=T["text"], relief="flat",
+                              font=F(13), highlightthickness=1,
+                              highlightbackground=T["line"],
+                              highlightcolor=T["accent"])
+        self.pname.pack(side="left", ipady=sc(5))
+        Button(sv, "Save current as a look", self.save_preset, kind="ghost",
+               h=34, size=12).pack(side="left", padx=sc(10))
+        self.pdel = Button(sv, "Delete this look", self.delete_preset,
+                           kind="danger", h=34, size=12)
+        self.pdel.pack(side="left")
+        self.refresh_crosshair()
+
+    def build_presets(self):
+        for w in self.pgrid.winfo_children():
+            w.destroy()
+        self.pcards = {}
+        cur = self.matching_preset()
+        for i, (name, st) in enumerate(self.cfg.all_presets().items()):
+            pc = PresetCard(self.pgrid, name, st, name == cur, self.use_preset)
+            pc.grid(row=i // 6, column=i % 6, padx=sc(5), pady=sc(5))
+            self.pcards[name] = pc
+
+    def use_preset(self, name):
+        self.cfg.apply_preset(name)
+        self.refresh_crosshair()
+        self.snack("Look: " + name)
+
+    def pick_color(self, col):
+        col = col.strip()
+        if not col.startswith("#"):
+            col = "#" + col
+        if len(col) != 7:
+            self.snack("Use a color like #00E5FF")
+            return
+        try:
+            int(col[1:], 16)
+        except ValueError:
+            self.snack("Use a color like #00E5FF")
+            return
+        self.style_set(color=col, color_mode="custom")
+
+    def save_preset(self):
+        name = self.pname.get().strip()[:24]
+        if not name:
+            self.snack("Type a name first")
+            return
+        if name in eng.PRESETS:
+            self.snack("That name is a built-in look")
+            return
+        self.cfg.data["user_presets"][name] = dict(self.cfg.data["style"])
+        self.cfg.data["preset"] = name
+        self._save()
+        self.build_presets()
+        self.snack("Saved look: " + name)
+
+    def delete_preset(self):
+        name = self.cfg.data["preset"]
+        if name in self.cfg.data["user_presets"]:
+            del self.cfg.data["user_presets"][name]
+            self.cfg.data["preset"] = "Custom"
+            self._save()
+            self.build_presets()
+            self.snack("Deleted: " + name)
+        else:
+            self.snack("Built-in looks stay. Pick one of your own looks first.")
+
+    def refresh_crosshair(self):
+        if "crosshair" not in self.pages or not hasattr(self, "scene"):
+            return
+        st = self.cfg.data["style"]
+        self.scene.set_style(st)
+        for s in self.scenes:
+            if s is not self.scene and s.winfo_exists():
+                s.set_style(st)
+        for k in ("size", "thickness", "gap", "dot_size", "opacity"):
+            self.ctl[k].set(st[k])
+        self.ctl["dot"].set(st["dot"], animate=False)
+        self.ctl["outline"].set(st["outline"], animate=False)
+        self.ctl["mode"].set(st["color_mode"], animate=False)
+        self.ctl["shape"].set(st["shape"] if st["shape"] in
+                              ("cross", "t", "x", "dot") else "-", animate=False)
+        self.ctl["shape2"].set(st["shape"] if st["shape"] in
+                               ("circle", "diamond", "square") else "-", animate=False)
+        if self.hex.get().lower() != st["color"].lower():
+            self.hex.delete(0, "end")
+            self.hex.insert(0, st["color"])
+        cur = self.matching_preset()
+        for name, pc in getattr(self, "pcards", {}).items():
+            if pc.winfo_exists() and pc.sel != (name == cur):
+                pc.select(name == cur)
+        self.pdel.set_enabled(self.cfg.data["preset"] in self.cfg.data["user_presets"])
+
+    # ---- TRACKING
+    def build_tracking(self, parent):
+        wrap = self.pad(parent)
+        heading(wrap, "Tracking",
+                "How the overlay follows the game reticle."
+                ).pack(anchor="w", pady=(0, sc(16)))
+        t = self.cfg.data["tracking"]
+        a = card(wrap, "Feel")
+        a.pack(fill="x")
+        row(a, "Smoothing", "Calms the +-1 px shimmer. Keeps lag low while you move.",
+            lambda p: Toggle(p, t["smoothing"],
+                             lambda v: self.cset(("tracking", "smoothing"), v)))
+        row(a, "Smoothing strength", "Higher = steadier at rest. Default 50.",
+            lambda p: Slider(p, 0, 100, t["smooth_strength"], 5,
+                             lambda v: self.cset(("tracking", "smooth_strength"), int(v)),
+                             width=200))
+        row(a, "Latency lead", "Aims a few ms ahead using the stick speed. 0 = off.",
+            lambda p: Slider(p, 0, 30, t["lead_ms"], 1,
+                             lambda v: self.cset(("tracking", "lead_ms"), float(v)),
+                             width=200, fmt="{:.0f} ms"))
+        tk.Frame(a, bg=T["card"], height=sc(8)).pack()
+
+        b = card(wrap, "Detection")
+        b.pack(fill="x", pady=sc(14))
+        row(b, "Use controller stick", "Learns how your stick moves the reticle. Needs a restart.",
+            lambda p: Toggle(p, t["use_stick"],
+                             lambda v: self.cset(("tracking", "use_stick"), v, True)))
+        row(b, "Search zone", "How far from the screen middle the reticle is searched. "
+                              "Smaller = faster. Default 90.",
+            lambda p: Slider(p, 50, 160, t["zone"], 5, None,
+                             lambda v: self.cset(("tracking", "zone"), int(v), True),
+                             width=200))
+        row(b, "Check wrong locks fast", "Re-checks weak locks at once while you aim.",
+            lambda p: Toggle(p, t["fast_recheck"],
+                             lambda v: self.cset(("tracking", "fast_recheck"), v)))
+        tk.Frame(b, bg=T["card"], height=sc(8)).pack()
+
+        c = card(wrap, "Performance")
+        c.pack(fill="x")
+        row(c, "Frame limit", "Caps the detection rate to save CPU. Off = as fast as possible.",
+            lambda p: Segmented(p, [(0, "Off"), (60, "60"), (120, "120"),
+                                    (144, "144"), (240, "240")], t["fps_cap"],
+                                lambda v: self.cset(("tracking", "fps_cap"), int(v))))
+        row(c, "Rest when no reticle", "Searches slower in menus, lobby and on the bus.",
+            lambda p: Toggle(p, t["idle_throttle"],
+                             lambda v: self.cset(("tracking", "idle_throttle"), v)))
+        tk.Frame(c, bg=T["card"], height=sc(8)).pack()
+
+    # ---- TOOLS
+    def build_tools(self, parent):
+        wrap = self.pad(parent)
+        heading(wrap, "Tools", "Calibrate, test, and make a report."
+                ).pack(anchor="w", pady=(0, sc(16)))
+
+        a = card(wrap, "Stick calibration",
+                 "Teaches the tool the exact reticle offset of your Tweak Zone "
+                 "setting. Open a creative match, keep the game reticle visible, "
+                 "press Start, then push the right stick slowly in every "
+                 "direction, with some full pushes. Takes 15 seconds.")
+        a.pack(fill="x")
+        cr = tk.Frame(a, bg=T["card"])
+        cr.pack(fill="x", padx=sc(18), pady=(sc(6), sc(16)))
+        Button(cr, "Calibrate stick (15 s)", self.run_calibration, h=38).pack(side="left")
+        Button(cr, "Clear", self.clear_calibration, kind="ghost", h=38).pack(
+            side="left", padx=sc(10))
+        self.calib_lbl = tk.Label(cr, text="", bg=T["card"], fg=T["muted"],
+                                  font=F(12), justify="left")
+        self.calib_lbl.pack(side="left", padx=sc(8))
+        self.refresh_calib()
+
+        b = card(wrap, "Self-check", "Runs every test on the recorded frames. Takes about a minute.")
+        b.pack(fill="x", pady=sc(14))
+        br = tk.Frame(b, bg=T["card"])
+        br.pack(fill="x", padx=sc(18), pady=(sc(6), sc(8)))
+        self.chk_btn = Button(br, "Run self-check", self.run_selfcheck, kind="ghost", h=36)
+        self.chk_btn.pack(side="left")
+        self.chk_txt = tk.Text(b, height=9, bg=T["card2"], fg=T["text"],
+                               font=("Consolas", -sc(12)), relief="flat",
+                               highlightthickness=1, highlightbackground=T["line"],
+                               wrap="word", padx=sc(10), pady=sc(8))
+        self.chk_txt.pack(fill="x", padx=sc(18), pady=(0, sc(16)))
+        self.chk_txt.insert("end", "Not run yet.")
+        self.chk_txt.config(state="disabled")
+
+        c = card(wrap, "Problems and new reticles")
+        c.pack(fill="x")
+        row(c, "Report a problem", "Zips the log, trace, debug pictures and settings "
+                                   "into reports/. Nothing is sent anywhere.",
+            lambda p: Button(p, "Make report", self.do_report, kind="ghost", h=34))
+        row(c, "Debug pictures", "Pictures saved with F7 and when the reticle is lost.",
+            lambda p: Button(p, "Open folder", lambda: self.open_dir("snaps"),
+                             kind="ghost", h=34))
+        row(c, "Test shots for new reticles",
+            "Drop full-screen screenshots of a weapon here (reticle at the "
+            "screen middle). The self-check tests them.",
+            lambda p: Button(p, "Open folder", lambda: self.open_dir("crosshair_train_shots"),
+                             kind="ghost", h=34))
+        row(c, "Logs", "The last runs are kept here.",
+            lambda p: Button(p, "Open folder", lambda: self.open_dir("logs"),
+                             kind="ghost", h=34))
+        tk.Frame(c, bg=T["card"], height=sc(8)).pack()
+
+    def open_dir(self, name):
+        p = os.path.join(APP_DIR, name)
+        os.makedirs(p, exist_ok=True)
+        os.startfile(p)
+
+    def refresh_calib(self):
+        c = self.cfg.data["calibration"]
+        if c.get("gain_x"):
+            self.calib_lbl.config(
+                text=f"Saved {c.get('date', '')}: {abs(c['gain_x']):.0f} / "
+                     f"{abs(c['gain_y']):.0f} px per full push, error {c['err']:.1f} px")
+        else:
+            self.calib_lbl.config(text="Not calibrated yet (it also learns by itself while you play).")
+
+    def run_calibration(self):
+        if self.running():
+            self.resume_after_calib = True
+            self.stop_engine()
+            self.after(400, self._calib_when_stopped)
+        else:
+            self.start_engine(["--calibrate-stick", "15"])
+            self.snack("Calibration started: follow the message on screen")
+
+    def _calib_when_stopped(self):
+        if self.running():
+            self.after(400, self._calib_when_stopped)
+            return
+        self.resume_after_calib = True
+        self.proc = None
+        self.start_engine(["--calibrate-stick", "15"])
+        self.snack("Calibration started: follow the message on screen")
+
+    def clear_calibration(self):
+        self.cfg.data["calibration"] = {}
+        self._save()
+        self.refresh_calib()
+        self.snack("Calibration cleared")
+
+    def run_selfcheck(self):
+        self.chk_btn.set_enabled(False)
+        self.chk_txt.config(state="normal")
+        self.chk_txt.delete("1.0", "end")
+        self.chk_txt.insert("end", "Running...\n")
+        self.chk_txt.config(state="disabled")
+
+        def work():
+            try:
+                r = subprocess.run([python_exe(), os.path.join(APP_DIR, "run_tests.py")],
+                                   cwd=APP_DIR, capture_output=True, text=True,
+                                   creationflags=NO_WINDOW, timeout=600)
+                out = (r.stdout or "") + (r.stderr or "")
+            except Exception as exc:
+                out = f"Could not run: {exc}"
+            self.after(0, lambda: self._selfcheck_done(out))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _selfcheck_done(self, out):
+        self.chk_btn.set_enabled(True)
+        self.chk_txt.config(state="normal")
+        self.chk_txt.delete("1.0", "end")
+        self.chk_txt.insert("end", out.strip() or "No output.")
+        self.chk_txt.config(state="disabled")
+        self.snack("Self-check finished")
+
+    def do_report(self):
+        try:
+            path = make_report(self.cfg)
+            self.clipboard_clear()
+            self.clipboard_append(path)
+            subprocess.Popen(["explorer", "/select,", path])
+            self.snack("Report saved (path copied)")
+        except Exception as exc:
+            messagebox.showerror("Reticle Overlay", f"Could not make the report: {exc}")
+
+    # ---- SETTINGS
+    def build_settings(self, parent):
+        wrap = self.pad(parent)
+        heading(wrap, "Settings", "Display, game and updates."
+                ).pack(anchor="w", pady=(0, sc(16)))
+        d = self.cfg.data["display"]
+        g = self.cfg.data["game"]
+        a = card(wrap, "Display")
+        a.pack(fill="x")
+        row(a, "Show FPS in the game", "A small readout in the top-left corner: fps, "
+                                       "detect time, status.",
+            lambda p: Toggle(p, d["show_fps"], lambda v: self.cset(("display", "show_fps"), v)))
+        row(a, "On-screen messages", "Short notes like Locked, Reticle lost, Stick sync ready.",
+            lambda p: Toggle(p, d["toasts"], lambda v: self.cset(("display", "toasts"), v)))
+        row(a, "Write a debug log", "Needed for problem reports. Takes effect on the next start.",
+            lambda p: Toggle(p, d["debug_log"], lambda v: self.cset(("display", "debug_log"), v)))
+        tk.Frame(a, bg=T["card"], height=sc(8)).pack()
+
+        b = card(wrap, "Game")
+        b.pack(fill="x", pady=sc(14))
+        row(b, "Only work when Fortnite is the active window",
+            "Hides the crosshair and stops searching when you click away.",
+            lambda p: Toggle(p, g["only_when_focused"],
+                             lambda v: self.cset(("game", "only_when_focused"), v)))
+        row(b, "Start with Fortnite",
+            "This app starts the overlay when the game opens and stops it when it closes.",
+            lambda p: Toggle(p, g["autostart_with_game"],
+                             lambda v: self.cset(("game", "autostart_with_game"), v)))
+        self.win_toggle = row(
+            b, "Start this app with Windows", "Adds a shortcut to your Startup folder.",
+            lambda p: Toggle(p, self.startup_on(), self.set_startup))
+        row(b, "Desktop shortcut", "Puts a Reticle Overlay icon on your desktop.",
+            lambda p: Button(p, "Create", self.desktop_shortcut, kind="ghost", h=34))
+        tk.Frame(b, bg=T["card"], height=sc(8)).pack()
+
+        c = card(wrap, "Updates",
+                 "Checking asks api.github.com for the newest release. It sends no personal data. "
+                 "It is off until you press the button or turn the automatic check on.")
+        c.pack(fill="x")
+        u = self.cfg.data["updates"]
+        rr = tk.Frame(c, bg=T["card"])
+        rr.pack(fill="x", padx=sc(18), pady=(sc(8), sc(4)))
+        tk.Label(rr, text="Repository", bg=T["card"], fg=T["muted"],
+                 font=F(12)).pack(side="left")
+        self.repo = tk.Entry(rr, width=28, bg=T["card2"], fg=T["text"],
+                             insertbackground=T["text"], relief="flat",
+                             font=F(13), highlightthickness=1,
+                             highlightbackground=T["line"],
+                             highlightcolor=T["accent"])
+        self.repo.insert(0, u["repo"])
+        self.repo.pack(side="left", padx=sc(10), ipady=sc(4))
+        self.repo.bind("<FocusOut>", lambda e: self.cset(("updates", "repo"), self.repo.get().strip()))
+        self.repo.bind("<Return>", lambda e: self.cset(("updates", "repo"), self.repo.get().strip()))
+        Button(rr, "Check now", self.do_update_check, kind="ghost", h=34).pack(side="left")
+        self.upd_lbl = tk.Label(c, text="Example: yourname/reticle-overlay", bg=T["card"],
+                                fg=T["muted"], font=F(12), justify="left")
+        self.upd_lbl.pack(anchor="w", padx=sc(18), pady=(sc(2), sc(4)))
+        self.upd_btn = Button(c, "Open release page", self.open_release, kind="ghost", h=32, size=12)
+        row(c, "Check when the app starts", None,
+            lambda p: Toggle(p, u["check_on_start"],
+                             lambda v: self.cset(("updates", "check_on_start"), v)))
+        tk.Frame(c, bg=T["card"], height=sc(8)).pack()
+
+        e = card(wrap, "About")
+        e.pack(fill="x", pady=sc(14))
+        tk.Label(e, text=f"Reticle Overlay {VERSION}\nFolder: {APP_DIR}\n"
+                         "Windows, windowed or borderless mode only. Not for ranked "
+                         "or tournaments. Nothing leaves this PC.",
+                 bg=T["card"], fg=T["muted"], font=F(12), justify="left",
+                 wraplength=sc(680)).pack(anchor="w", padx=sc(18), pady=(sc(6), sc(10)))
+        er = tk.Frame(e, bg=T["card"])
+        er.pack(anchor="w", padx=sc(18), pady=(0, sc(16)))
+        Button(er, "Reset all settings", self.reset_settings, kind="danger", h=34).pack(side="left")
+        Button(er, "Open app folder", lambda: os.startfile(APP_DIR), kind="ghost",
+               h=34).pack(side="left", padx=sc(10))
+
+    def startup_on(self):
+        return os.path.exists(os.path.join(startup_folder(), APP_LNK))
+
+    def set_startup(self, on):
+        folder = startup_folder()
+        lnk = os.path.join(folder, APP_LNK)
+        try:
+            if on:
+                os.makedirs(folder, exist_ok=True)
+                ok = app_shortcut(folder)
+                self.snack("Will start with Windows" if ok else "Could not create the shortcut")
+                if not ok:
+                    self.win_toggle.set(False)
+            else:
+                if os.path.exists(lnk):
+                    os.remove(lnk)
+                self.snack("Will not start with Windows")
+            self.cset(("app", "start_with_windows"), bool(on))
+        except Exception as exc:
+            self.snack(f"Failed: {exc}")
+            self.win_toggle.set(False)
+
+    def desktop_shortcut(self):
+        ok = app_shortcut(desktop_folder())
+        self.snack("Desktop shortcut created" if ok else "Could not create the shortcut")
+
+    def do_update_check(self):
+        repo = self.cfg.data["updates"]["repo"].strip()
+        if hasattr(self, "repo") and self.repo.winfo_exists():
+            repo = self.repo.get().strip()
+            self.cset(("updates", "repo"), repo)
+
+        def work():
+            res, err = check_updates(repo)
+            self.after(0, lambda: self._update_done(res, err))
+        threading.Thread(target=work, daemon=True).start()
+        self.snack("Checking for updates...")
+
+    def _update_done(self, res, err):
+        if err:
+            msg = err
+        else:
+            tag, url = res
+            if newer(tag, VERSION):
+                msg = f"New version {tag} is available (you have v{VERSION})."
+                self.update_info = (tag, url)
+            else:
+                msg = f"You are up to date (v{VERSION}, latest {tag})."
+                self.update_info = None
+        if hasattr(self, "upd_lbl") and self.upd_lbl.winfo_exists():
+            self.upd_lbl.config(text=msg + ("\nUpdate with: git pull   (in the app folder)"
+                                            if self.update_info else ""),
+                                fg=T["accent"] if self.update_info else T["muted"])
+            if self.update_info and not self.upd_btn.winfo_ismapped():
+                self.upd_btn.pack(anchor="w", padx=sc(18), pady=(0, sc(8)),
+                                  before=self.upd_lbl.master.winfo_children()[-1])
+        self.snack(msg)
+
+    def open_release(self):
+        if self.update_info:
+            webbrowser.open(self.update_info[1])
+
+    def reset_settings(self):
+        if messagebox.askyesno("Reticle Overlay", "Reset every setting and all saved looks?"):
+            was = self.running()
+            self.cfg.data = eng.sanitize(eng._merge(eng.DEFAULTS, {}))
+            self._save()
+            for sf in self.pages.values():
+                sf.destroy()
+            self.pages = {}
+            name, self.page_name = self.page_name, None
+            self.scenes = []
+            self.show_page(name, animate=False)
+            if was:
+                self.restart_soon()
+            self.snack("Settings reset")
+
+    # ---- screenshots for testing the look
+    def take_shots(self, folder):
+        from PIL import ImageGrab
+        os.makedirs(folder, exist_ok=True)
+        order = ["home", "crosshair", "tracking", "tools", "settings"]
+
+        def step(i):
+            if i >= len(order):
+                self.destroy()
+                return
+            self.show_page(order[i], animate=False)
+            self.update()
+
+            def grab():
+                x, y = self.winfo_rootx(), self.winfo_rooty()
+                im = ImageGrab.grab(bbox=(x, y, x + self.winfo_width(),
+                                          y + self.winfo_height()))
+                im.save(os.path.join(folder, f"app_{order[i]}.png"))
+                step(i + 1)
+            self.after(700, grab)
+        step(0)
+
+    def on_close(self):
+        if self.running():
+            self.stop_engine()
+            t0 = time.time()
+            while self.running() and time.time() - t0 < 3.0:
+                self.status = self.status_fresh()
+                time.sleep(0.1)
+            if self.proc is not None and self.proc.poll() is None:
+                self.proc.terminate()
+        self.cfg.save()
+        self.destroy()
+
+
+def main():
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    shots = None
+    if "--shots" in sys.argv:
+        shots = sys.argv[sys.argv.index("--shots") + 1]
+    App(shots).mainloop()
+
+
+if __name__ == "__main__":
+    main()

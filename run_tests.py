@@ -1,0 +1,190 @@
+"""Runs every check in one go. Exit code 0 = all passed.
+
+    python run_tests.py                  # run everything
+    python run_tests.py --update-baseline  # accept the current results as the new baseline
+
+What is checked:
+  * the engine's own --selftest and check_detect.py
+  * every recorded frame (snaps_match*, samples/): a frame that used to give a
+    hit must still give a hit of the same kind (tests_baseline.json)
+  * your full-screen test shots (crosshair_train_shots/): found where they are
+    after a fake Tweak Zone offset
+  * settings, styles, smoothing, stick calibration and version helpers
+  * speed: the locked detect time on recorded frames
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+os.chdir(HERE)
+sys.path.insert(0, HERE)
+
+import numpy as np                                    # noqa: E402
+from PIL import Image                                 # noqa: E402
+
+import reticle_overlay as ro                          # noqa: E402
+
+BASELINE = os.path.join(HERE, "tests_baseline.json")
+RESULTS = []
+
+
+def report(name, ok, detail=""):
+    RESULTS.append((name, ok, detail))
+    print(("PASS  " if ok else "FAIL  ") + name + (f"   {detail}" if detail else ""),
+          flush=True)
+
+
+def run(args, timeout=600):
+    r = subprocess.run([sys.executable] + args, cwd=HERE, capture_output=True,
+                       text=True, timeout=timeout)
+    return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+def frame_of(path, down=False):
+    rgb = np.asarray(Image.open(path).convert("RGB"))
+    if down:
+        rgb = rgb[::2, ::2]
+    fr = np.empty(rgb.shape[:2] + (4,), np.uint8)
+    fr[..., 0], fr[..., 1], fr[..., 2], fr[..., 3] = rgb[..., 2], rgb[..., 1], rgb[..., 0], 255
+    return fr
+
+
+def recorded_frames():
+    files = [(f, False) for f in sorted(glob.glob("snaps_match*/*_small.png"))]
+    files += [(f, True) for f in sorted(glob.glob("samples/*_f*.png"))]
+    return files
+
+
+def classify_all():
+    sz = ro.Sizes(1080)
+    out = {}
+    for f, d in recorded_frames():
+        fr = frame_of(f, d)
+        hit = None
+        for k in range(2):
+            ro.PREV[0] = ""
+            ro.SCOPE_LAST[0] = None
+            ro.CALLS[0] = k
+            hit = ro.find_reticle(fr, sz, None, min_score=0.4, free=True, dots=True)
+            if hit:
+                break
+        out[f.replace("\\", "/")] = "none" if hit is None else ro.KIND[0]
+    return out
+
+
+def main():
+    update = "--update-baseline" in sys.argv
+    t0 = time.time()
+
+    code, out = run(["reticle_overlay.py", "--selftest"])
+    report("engine selftest", code == 0, "" if code == 0 else out[-300:])
+    code, out = run(["check_detect.py"])
+    report("check_detect (3 real screenshots)", code == 0)
+
+    # recorded frames: nothing that was found may get lost
+    kinds = classify_all()
+    if update or not os.path.exists(BASELINE):
+        json.dump(kinds, open(BASELINE, "w"), indent=0)
+        report("recorded frames", True, f"baseline written ({len(kinds)} frames)")
+    else:
+        base = json.load(open(BASELINE))
+        lost = [f for f, k in base.items() if k != "none" and kinds.get(f) != k]
+        gained = [f for f, k in base.items() if k == "none" and kinds.get(f, "none") != "none"]
+        new = [f for f in kinds if f not in base]
+        summary = {}
+        for k in kinds.values():
+            summary[k] = summary.get(k, 0) + 1
+        report("recorded frames keep their hits", not lost,
+               f"{len(kinds)} frames {summary}; lost {len(lost)}"
+               + (f": {lost[:3]}" if lost else "")
+               + (f"; newly found {len(gained)}" if gained else "")
+               + (f"; {len(new)} new frames not in baseline" if new else ""))
+
+    # full-screen test shots with a fake Tweak Zone offset
+    shots = os.path.join(HERE, "crosshair_train_shots")
+    if glob.glob(os.path.join(shots, "*.png")):
+        code, out = run(["offset_test.py", shots])
+        m = re.search(r"correct (\d+) of (\d+)", out)
+        if m:
+            ok_n, tot = int(m.group(1)), int(m.group(2))
+            report("test shots found after fake offsets", ok_n >= 0.94 * tot,
+                   f"{ok_n} of {tot} ({100.0 * ok_n / tot:.0f}%)")
+        else:
+            report("test shots found after fake offsets", False, out[-200:])
+    else:
+        report("test shots", True, "folder is empty, skipped")
+
+    # speed
+    code, out = run(["bench_steady.py"])
+    m = re.search(r"mean\s+([\d.]+)\s+ms", out)
+    if m:
+        mean = float(m.group(1))
+        report("locked detect speed", mean < 25.0, f"mean {mean:.1f} ms")
+    else:
+        report("locked detect speed", False, out[-200:])
+
+    # settings and helpers
+    cfg = ro.Config(os.path.join(HERE, "_tmp_test_settings.json"))
+    try:
+        cfg.data["style"]["size"] = 9999
+        cfg.data["tracking"]["zone"] = -5
+        cfg.data["style"]["color"] = "nonsense"
+        cfg.save()
+        cfg.load()
+        ok = (cfg.data["style"]["size"] == 60 and cfg.data["tracking"]["zone"] == 40
+              and cfg.data["style"]["color"] == "#00FF66")
+        report("settings are clamped and survive a round trip", ok)
+        names = list(cfg.all_presets())
+        cfg.apply_preset(names[1])
+        cfg.load()
+        report("presets apply and reload", cfg.data["preset"] == names[1])
+        shapes_ok = True
+        for shape in ro.SHAPES:
+            st = dict(ro.STYLE_DEFAULT, shape=shape)
+            shapes_ok &= len(ro.style_prims(ro.sanitize_style(st), 1.0)) > 0
+        report("every crosshair shape produces drawing items", shapes_ok)
+    finally:
+        for p in (cfg.path, cfg.path + ".tmp"):
+            if os.path.exists(p):
+                os.remove(p)
+
+    sm = ro.Smoother()
+    rng = np.random.default_rng(1)
+    raw = [10 + rng.normal(0, 0.5) for _ in range(300)]
+    out_ = [sm.step(v, i / 120.0) for i, v in enumerate(raw)]
+    report("smoother calms noise at rest",
+           np.std(np.diff(out_[60:])) < 0.5 * np.std(np.diff(raw[60:])))
+
+    # stick calibration fit on synthetic data
+    rng = np.random.default_rng(2)
+    samples = []
+    for _ in range(400):
+        a = rng.uniform(0, 6.283)
+        m = rng.uniform(0.3, 1.0)
+        sx, sy = m * np.cos(a), m * np.sin(a)
+        samples.append((sx, sy, 21 * sx + rng.normal(0, 1), 25 * sy + rng.normal(0, 1)))
+    res = ro.fit_stick_calibration(samples)
+    report("stick calibration recovers the gains",
+           res is not None and abs(res["gain_x"] - 21) < 1.5 and abs(res["gain_y"] - 25) < 1.5
+           and not res["flip_y"], str(res and (float(res["gain_x"]), float(res["gain_y"]))))
+    report("stick calibration refuses thin data", ro.fit_stick_calibration(samples[:30]) is None)
+
+    import reticle_app as app                        # noqa: E402
+    report("version compare", app.newer("v1.2.0", "1.1.9") and not app.newer("1.0.0", "1.0.0")
+           and app.newer("2.0", "1.9.9"))
+
+    fails = [r for r in RESULTS if not r[1]]
+    print()
+    print(f"{len(RESULTS) - len(fails)} of {len(RESULTS)} checks passed "
+          f"in {time.time() - t0:.0f} s")
+    print("ALL PASSED" if not fails else "SOME FAILED")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

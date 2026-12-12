@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+_tmp/
+# your own settings and runtime files
+settings.json
+settings.json.tmp
+status.json
+status.json.tmp
+cmd.txt
+stop.flag
+# logs, reports, debug pictures from your matches
+logs/
+reports/
+snaps/
+snaps_smoketest/
+archive/
+reticle_log*.txt
+reticle_trace.csv
+*.zip
+# big pictures (the small ones are the regression test set)
+snaps_match*/*_wide.png
+# your own gameplay screenshots for testing new reticles
+crosshair_train_shots/
+_sheet.png
+handover_package.md
