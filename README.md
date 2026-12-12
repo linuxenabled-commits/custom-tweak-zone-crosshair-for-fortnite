@@ -18,6 +18,9 @@ It never plays the game, never touches game files, and sends nothing off your PC
 3. Press **Start overlay**. Open Fortnite in windowed or borderless mode.
 4. Use the **Crosshair** page to pick a look. Changes show in the game at once.
 
+![Home](docs/screens/app_home.png)
+![Crosshair](docs/screens/app_crosshair.png)
+
 No app? Run `start_overlay.bat`, or `python reticle_overlay.py --verbose --log`.
 
 ## The app
@@ -25,13 +28,13 @@ No app? Run `start_overlay.bat`, or `python reticle_overlay.py --verbose --log`.
 | Page | What it does |
 |------|--------------|
 | Home | Start / stop, live fps, detect time, tracking quality, stick sync |
-| Crosshair | Live preview, 13 looks, shapes, size, thickness, gap, dot, outline, colour, opacity, save your own looks |
+| Crosshair | Live preview, 15 looks, 10 shapes, size, thickness, gap, dot, outline (also automatic on bright scenes), grow when firing, colour, opacity, your own looks, share looks as codes, a look per reticle type |
 | Tracking | Smoothing, latency lead, search zone, frame limit, fast re-check, rest when idle |
-| Tools | 15-second stick calibration, self-check, problem report, test shots |
-| Settings | fps readout, on-screen messages, start with Fortnite / Windows, updates |
+| Tools | 15-second stick calibration, self-check, review misses, record 10 s, problem report, contribute reticle shots |
+| Settings | fps readout, messages, theme and accent colour, hotkeys, controller combo, tray icon, start with Fortnite / Windows, updates |
 
-Hotkeys in the game: **F6** next look, **F7** save a debug picture, **F8** crosshair on/off,
-**F9** recenter, **F10** quit the overlay.
+Default hotkeys in the game (all can be changed in Settings): **F6** next look, **F7** save a
+debug picture, **F8** crosshair on/off, **F9** recenter, **F10** quit the overlay.
 
 Crosshair colours (default): green = locked, yellow = locked but stick sync not proven yet,
 red = no reticle found.
@@ -51,7 +54,9 @@ quickly while you aim, and rests when no reticle is on screen.
 | `reticle_app.py`, `ReticleApp.pyw` | The app window |
 | `settings.json` | Your settings (made on first change, not in git) |
 | `run_tests.py` | One command that runs every check |
-| `offset_test.py`, `check_detect.py`, `replay_samples.py`, `bench_*.py` | Test and benchmark scripts |
+| `contribute.py`, `tray.py` | Optional GitHub contribution sender, tray icon |
+| `tools/` | Test, benchmark and owner scripts (`offset_test.py`, `check_detect.py`, `import_contributions.py`, ...) |
+| `docs/` | Owner setup and contributing notes |
 | `snaps_match*/`, `samples/` | Real recorded frames used by the tests |
 | `HANDOVER.md` | Long technical notes for whoever works on it next |
 
@@ -68,9 +73,17 @@ speed. To test a new weapon, put a full-screen screenshot (reticle in the middle
 
 ## Updates
 
-**Settings > Updates** can ask GitHub for the newest release. It sends one request to
-`api.github.com` and no personal data. It is off until you press *Check now*. It never
-installs anything by itself; update with `git pull`.
+Every launch the app asks GitHub for the newest release (one request to `api.github.com`,
+no personal data). If there is one, a window asks: **Update now** (downloads it, keeps a
+backup, restarts), **Not now** (asks again next launch) or **Don't remind me again** (turn it
+back on in Settings > Updates). **Go back to the previous version** is in the same place.
+
+## Contribute reticle shots
+
+Tools > Contribute lets you sign in with GitHub and send reticle pictures with your Tweak Zone
+% and sensitivity. They are posted as a public issue, the owner reviews them, and good ones
+ship in later updates. It is opt-in and the app lists exactly what is sent first. See
+`docs/CONTRIBUTING.md` and (for the owner) `docs/OWNER_SETUP.md`.
 
 ## Problems
 

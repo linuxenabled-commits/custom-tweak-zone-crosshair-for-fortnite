@@ -4,6 +4,8 @@ Run:  python test_self_capture.py
 Draws the real crosshair at the screen middle for ~2 s, grabs the middle with
 mss, and counts crosshair-coloured pixels, with and without keep_out_of_capture.
 """
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import ctypes, sys, time
 import numpy as np
 import reticle_overlay as ro

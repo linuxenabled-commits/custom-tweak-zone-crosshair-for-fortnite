@@ -1,4 +1,6 @@
 """Judge the stick prediction from reticle_trace.csv. Run: python analyze_trace.py"""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import csv, numpy as np
 rows = list(csv.DictReader(open("reticle_trace.csv")))
 f = lambda v: np.nan if v == "" else float(v)

@@ -1,5 +1,7 @@
 """Per-frame detect cost while locked (steady tracking), per recorded frame.
 Run: python bench_steady.py"""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import glob, os, time
 import numpy as np
 from PIL import Image

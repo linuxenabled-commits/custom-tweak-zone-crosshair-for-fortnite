@@ -7,6 +7,8 @@ A marked picture is written to the temp folder so the result can be looked at.
 Run:  python check_detect.py
 """
 
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import os
 import tempfile
 import time

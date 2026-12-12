@@ -85,7 +85,7 @@ def main():
     if not offline:
         code, out = run(["reticle_overlay.py", "--selftest"])
         report("engine selftest", code == 0, "" if code == 0 else out[-300:])
-    code, out = run(["check_detect.py"])
+    code, out = run(["tools/check_detect.py"])
     report("check_detect (3 real screenshots)", code == 0)
 
     # recorded frames: nothing that was found may get lost
@@ -110,7 +110,7 @@ def main():
     # full-screen test shots with a fake Tweak Zone offset
     shots = os.path.join(HERE, "crosshair_train_shots")
     if glob.glob(os.path.join(shots, "*.png")):
-        code, out = run(["offset_test.py", shots])
+        code, out = run(["tools/offset_test.py", shots])
         m = re.search(r"correct (\d+) of (\d+)", out)
         if m:
             ok_n, tot = int(m.group(1)), int(m.group(2))
@@ -145,7 +145,7 @@ def main():
         report("your labelled frames", pct >= 90, f"{good} of {len(labels)} ({pct:.0f}%)")
 
     # speed
-    code, out = ("", "") if offline else run(["bench_steady.py"])
+    code, out = ("", "") if offline else run(["tools/bench_steady.py"])
     m = re.search(r"mean\s+([\d.]+)\s+ms", out)
     if offline:
         pass

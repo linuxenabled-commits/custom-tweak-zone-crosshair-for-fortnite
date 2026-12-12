@@ -153,7 +153,7 @@ MSS = getattr(mss, "MSS", mss.mss)  # new name in mss 10+, same object
 
 # ---------------------------------------------------------- app settings ---
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DEFAULT_REPO = "linuxenabled-commits/custom-tweak-zone-crosshair-for-fortnite"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
@@ -205,7 +205,7 @@ DEFAULTS = {
     "game": {"only_when_focused": True, "autostart_with_game": False},
     "updates": {"remind": True, "repo": DEFAULT_REPO},
     "app": {"start_with_windows": False, "theme": "dark", "accent": "#3DDC97",
-            "last_seen": "", "wizard_done": False},
+            "last_seen": "", "wizard_done": False, "tray": False},
     "hotkeys": {"preset": "F6", "snap": "F7", "toggle": "F8",
                 "recenter": "F9", "quit": "F10"},
     "pad_toggle": "off",
@@ -274,6 +274,7 @@ def sanitize(d):
     for k in ("use_stick", "fast_recheck", "idle_throttle"):
         t[k] = bool(t[k])
     a = d["app"]
+    a["tray"] = bool(a.get("tray", False))
     a["theme"] = a["theme"] if a["theme"] in ("dark", "light") else "dark"
     col = str(a.get("accent", ""))
     if not (len(col) == 7 and col[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in col[1:])):

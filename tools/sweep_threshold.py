@@ -5,12 +5,14 @@ For each cutoff, prints how many frames the detector finds and how far the
 hit is from the screen middle. Snap frames are real play (reticle near middle
 but not exactly); sample frames are the calibration frames.
 """
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import glob, os, sys
 import numpy as np
 from PIL import Image
 import reticle_overlay as ro
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sz = ro.Sizes(1080)
 
 def load(f, down):

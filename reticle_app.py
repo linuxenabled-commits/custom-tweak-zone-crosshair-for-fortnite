@@ -31,6 +31,7 @@ from tkinter import font as tkfont
 from tkinter import messagebox
 
 import contribute
+import tray as traymod
 import reticle_overlay as eng
 
 APP_DIR = eng.APP_DIR
@@ -1004,7 +1005,9 @@ class App(tk.Tk):
                                   highlightthickness=1)
 
         self.show_page("home", animate=False)
-        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.protocol("WM_DELETE_WINDOW", self.close_request)
+        self.tray = None
+        self.apply_tray()
         self.after(200, self.poll)
         self.after(30, self.ticker)
         if not shots:
@@ -1241,6 +1244,7 @@ class App(tk.Tk):
                     and not self.running() and self.proc is None:
                 self.resume_after_calib = False
                 self.start_engine()
+            self.tray_events()
             self.game_watch()
             self.update_home()
             self.collect_session()
@@ -2342,6 +2346,10 @@ class App(tk.Tk):
         self.win_toggle = row(
             b, "Start this app with Windows", "Adds a shortcut to your Startup folder.",
             lambda p: Toggle(p, self.startup_on(), self.set_startup))
+        row(b, "Keep an icon in the tray",
+            "The X button hides the window instead of quitting. Right-click the "
+            "icon to open, start / stop, change look, or quit.",
+            lambda p: Toggle(p, self.cfg.data["app"]["tray"], self.set_tray))
         row(b, "Desktop shortcut", "Puts a Reticle Overlay icon on your desktop.",
             lambda p: Button(p, "Create", self.desktop_shortcut, kind="ghost", h=34))
         tk.Frame(b, bg=T["card"], height=sc(8)).pack()
@@ -2402,6 +2410,10 @@ class App(tk.Tk):
         self.cset(("app", "accent"), col)
         self._save()
         self.after(250, self.relaunch)
+
+    def set_tray(self, v):
+        self.cset(("app", "tray"), bool(v))
+        self.apply_tray()
 
     def set_hotkey(self, act, key):
         self.cfg.data["hotkeys"][act] = key
@@ -2770,7 +2782,48 @@ class App(tk.Tk):
             self.after(700, grab)
         step(0)
 
+    def apply_tray(self):
+        want = bool(self.cfg.data["app"]["tray"])
+        if want and self.tray is None:
+            t = traymod.Tray(ICON_ICO, "Reticle Overlay",
+                             [("open", "Open Reticle Overlay"),
+                              ("toggle", "Start / stop the overlay"),
+                              ("look", "Next look"), ("-", "-"), ("quit", "Quit")])
+            self.tray = t if t.ok else None
+            if self.tray is None:
+                self.snack("Could not create the tray icon")
+        elif not want and self.tray is not None:
+            self.tray.close()
+            self.tray = None
+
+    def tray_events(self):
+        t = self.tray
+        while t is not None and not t.events.empty():
+            ev = t.events.get()
+            if ev == "open":
+                self.deiconify()
+                self.lift()
+                self.focus_force()
+            elif ev == "toggle":
+                self.toggle_engine()
+            elif ev == "look":
+                self.cfg.cycle_preset()
+                self.refresh_crosshair()
+            elif ev == "quit":
+                self.on_close()
+                return
+
+    def close_request(self):
+        """The window's X button: hide to the tray if it is on, else quit."""
+        if self.tray is not None:
+            self.withdraw()
+        else:
+            self.on_close()
+
     def on_close(self):
+        if self.tray is not None:
+            self.tray.close()
+            self.tray = None
         if self.running():
             self.stop_engine()
             t0 = time.time()

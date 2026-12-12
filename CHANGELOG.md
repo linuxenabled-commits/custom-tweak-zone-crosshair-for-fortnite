@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.2.0
+
+Crosshair
+- 3 new shapes (chevron, triangle, brackets) and 2 new looks.
+- Outline on bright scenes (automatic), grow when you fire (mouse or right trigger).
+- Look per reticle type (for example a different look while scoped).
+- Copy / paste look codes to share looks.
+
+App
+- Light theme and accent colours. Rebindable hotkeys. Controller button combo for on / off.
+- Tray icon (optional): the X button hides the window, right-click for the menu.
+- First-run welcome and a "what's new" window after each update.
+- This session graph and a heat map of where the reticle sits.
+- Report a bug button (opens a prefilled GitHub issue).
+
+Safety
+- The overlay restarts itself if it crashes (3 tries), and the crash is noted in logs/.
+- Updates keep a backup; "Go back to the previous version" in Settings.
+- GitHub Actions runs the offline tests on every push.
+
+Detection and tools
+- Reticle lost messages say why (gold pop-up, very bright, very dark, outside the zone).
+- Tools > Review misses: click where the reticle really was; those frames join the test set.
+- Tools > Record 10 seconds: saves 10 debug pictures and makes a report.
+- Stick calibration is ignored if the screen size changed.
+- Tools > Contribute reticle shots: sign in with GitHub and send pictures with your Tweak
+  Zone and sensitivity (public issue, reviewed by the owner). Needs the owner setup in
+  docs/OWNER_SETUP.md.
+- Helper scripts moved into tools/.
+
 ## 1.1.0
 
 - Update check on every launch (repo is preset). If a newer release exists, a dialog asks:

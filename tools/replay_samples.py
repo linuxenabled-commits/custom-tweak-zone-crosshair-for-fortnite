@@ -4,12 +4,14 @@ Run:  python replay_samples.py
 Prints, per step: frames found, the offset of the hit from the frame middle,
 and the score. Frames are the 284x284 captures saved by --calibrate.
 """
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import glob, os, sys
 import numpy as np
 from PIL import Image
 from reticle_overlay import Detector, Sizes, find_reticle, _white_mask
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STEPS = ["rifle_hip", "rifle_aim", "shotgun_hip", "shotgun_aim",
          "other_hip", "other_aim", "pickaxe"]
 sz = Sizes(1080)

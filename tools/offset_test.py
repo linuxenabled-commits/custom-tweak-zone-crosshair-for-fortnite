@@ -5,6 +5,8 @@ All shots in the folder have the reticle at the screen middle, so cropping
 around (middle + shift) puts the reticle at (-shift) in the crop.
 Run: python offset_test.py "C:/path/to/folder" [zone]
 """
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import glob, os, sys
 import numpy as np
 from PIL import Image

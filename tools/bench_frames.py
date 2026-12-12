@@ -1,4 +1,6 @@
 """Hits and timing over every recorded frame. Run: python bench_frames.py"""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import glob, os, sys, time
 import numpy as np
 from PIL import Image

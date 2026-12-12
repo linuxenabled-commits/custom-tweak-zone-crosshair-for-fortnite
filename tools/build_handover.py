@@ -1,9 +1,13 @@
 """Build the transfer package: one text file plus one zip."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import os
 import zipfile
 
-SRC = ["reticle_overlay.py", "reticle_app.py", "ReticleApp.pyw", "run_tests.py", "offset_test.py",
-       "check_detect.py", "make_samples.py", "make_icon.py", "README.md", "CHANGELOG.md"]
+SRC = ["reticle_overlay.py", "reticle_app.py", "contribute.py", "tray.py", "ReticleApp.pyw",
+       "run_tests.py", "tools/offset_test.py", "tools/check_detect.py",
+       "tools/import_contributions.py", "tools/make_samples.py", "tools/make_icon.py",
+       "docs/OWNER_SETUP.md", "README.md", "CHANGELOG.md"]
 DOC = "HANDOVER.md"
 OUT_MD = "handover_package.md"
 OUT_ZIP = "reticle_handover.zip"

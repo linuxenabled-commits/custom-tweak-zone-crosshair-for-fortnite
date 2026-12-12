@@ -2,6 +2,8 @@
 Run: python crosshair_train_check.py "C:/path/to/folder" [zone]
 Crops the capture square around the screen middle (like the live tool does),
 prints what is found per file, and writes a contact sheet to _sheet.png."""
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import glob, os, sys, time
 import numpy as np
 from PIL import Image, ImageDraw
@@ -37,4 +39,4 @@ if tiles:
     tw, th = tiles[0].size; cols = 3; rows = (len(tiles) + cols - 1) // cols
     sheet = Image.new("RGB", (cols * tw, rows * th))
     for i, t_ in enumerate(tiles): sheet.paste(t_, ((i % cols) * tw, (i // cols) * th))
-    sheet.save(os.path.join(os.path.dirname(os.path.abspath(__file__)), "_sheet.png")); print("sheet", sheet.size)
+    sheet.save(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "_sheet.png")); print("sheet", sheet.size)

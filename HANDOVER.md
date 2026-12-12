@@ -376,3 +376,23 @@ Tests: `python run_tests.py` (12 checks, about 25 s). Baseline of the recorded f
 is `tests_baseline.json` (`--update-baseline` after adding frames on purpose).
 `.gitignore` keeps settings, logs, reports, debug pictures, the user's gameplay
 screenshots and the large `_wide` pictures out of git.
+
+
+## 16. Version 1.2.0 additions
+
+- New files: `contribute.py` (GitHub device-flow sign-in, DPAPI-encrypted token, builds and
+  posts a public issue with pictures as base64 comments), `tray.py` (ctypes tray icon),
+  `tools/` (all helper scripts, they add the root to sys.path), `docs/OWNER_SETUP.md`,
+  `.github/workflows/` (tests, contribution triage / silent block list).
+- The rule "nothing leaves the PC" now has two opt-in exceptions, both started by a user click:
+  the update check (api.github.com) and Tools > Contribute. Do not add any other network use.
+- Engine: hotkeys and a pad combo come from settings; `kind_looks` swaps the look per reticle
+  kind (temporary, `Config.kind_style`, never saved); `outline_auto` uses mean brightness of the
+  capture; `pulse` reads the mouse button / right trigger; lost reasons via `WARM_BIG`;
+  calibration is stored with `screen_h` and ignored if the screen size differs.
+- App: themes (`apply_theme`), `Cycle` button, review-misses dialog (writes
+  `labeled_frames/`), the crash restart logic (`engine_crashed`), backups (`make_backup`,
+  `restore_backup`), the welcome wizard and what's-new window.
+- `run_tests.py --offline` is what GitHub Actions runs (no screen needed).
+- Not done: single-exe build, teach-a-new-reticle learning, flick prediction, fix for the 4
+  remaining >=40 px offset misses.
